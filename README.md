@@ -25,7 +25,7 @@ zorkc init my-contract     # Scaffold a new project with std/ + CI
 ```
 
 <p align="center">
-  <a href="https://dhotnetworks.github.io/zork-starter-lending/"><strong>Try Live ZorkLend dApp</strong></a> &bull;
+  <a href="https://dhotcore.github.io/zork-starter-lending/"><strong>Try Live ZorkLend dApp</strong></a> &bull;
   <a href="https://ide.zephyria.site"><strong>Zork Studio IDE</strong></a> &bull;
   <a href="SYNTAX.md">Language Spec</a> &bull;
   <a href="CHEATSHEET.md">Cheat Sheet</a> &bull;
@@ -35,11 +35,11 @@ zorkc init my-contract     # Scaffold a new project with std/ + CI
 
 <p align="center">
   <strong>1-Click Template Repos:</strong>
-  <a href="https://github.com/DHOTNetworks/zork-starter-token/generate">Token</a> &bull;
-  <a href="https://github.com/DHOTNetworks/zork-starter-dao/generate">DAO</a> &bull;
-  <a href="https://github.com/DHOTNetworks/zork-starter-lending/generate">Lending (+ dApp)</a> &bull;
-  <a href="https://github.com/DHOTNetworks/zork-starter-insurance/generate">Insurance</a> &bull;
-  <a href="https://github.com/DHOTNetworks/zork-starter-supply-chain/generate">Supply Chain</a>
+  <a href="https://github.com/dhotcore/zork-starter-token/generate">Token</a> &bull;
+  <a href="https://github.com/dhotcore/zork-starter-dao/generate">DAO</a> &bull;
+  <a href="https://github.com/dhotcore/zork-starter-lending/generate">Lending (+ dApp)</a> &bull;
+  <a href="https://github.com/dhotcore/zork-starter-insurance/generate">Insurance</a> &bull;
+  <a href="https://github.com/dhotcore/zork-starter-supply-chain/generate">Supply Chain</a>
 </p>
 
 ---
@@ -54,7 +54,7 @@ Zork reads like a real contract — no inheritance mazes, no `#[derive(Accounts)
 - **Typed Integer Suffixes & Range Validation (`E0221`)**: First-class `1u8`, `42u64`, `0xffu8`, `1_000u64`, `-5i32`, `u256`, `i256` literals parsed end-to-end across lexer, parser, checker (`E0221` out-of-range/negative-unsigned errors), Z3 verifier, EVM, and Solana.
 - **Zero-`solc` Direct EVM Bytecode Assembler**: Emits deployable `.bin` directly in pure Rust across **Shanghai** (`PUSH0`), **Cancun** (EIP-1153 `TLOAD`/`TSTORE`/`MCOPY`), and **Osaka** (EIP-7939 `CLZ`), alongside auditable strict **Yul** and Ethereum **Keccak-256 ABI JSON**.
 - **Sound Formal Verification (`zork-verify` + Z3)**: Inductive action-step proofs, SSA `init` modeling, entity defaults, sound pre-state nested `Dict`/`Array` domain bounds, and `INIT_CHECK` satisfiability guards.
-- **Showcase dApp & Developer Tooling**: Live [**ZorkLend** dApp](https://dhotnetworks.github.io/zork-starter-lending/) (GitHub Pages, Anvil + MetaMask + Solana IDL inspector), `zorkc init <name>` project scaffolder, `zork-lsp`, VS Code extension (`editors/vscode-zork/`), `zork-fmt`, and **Zork Studio** Web IDE ([ide.zephyria.site](https://ide.zephyria.site)).
+- **Showcase dApp & Developer Tooling**: Live [**ZorkLend** dApp](https://dhotcore.github.io/zork-starter-lending/) (GitHub Pages, Anvil + MetaMask + Solana IDL inspector), `zorkc init <name>` project scaffolder, `zork-lsp`, VS Code extension (`editors/vscode-zork/`), `zork-fmt`, and **Zork Studio** Web IDE ([ide.zephyria.site](https://ide.zephyria.site)).
 
 ---
 

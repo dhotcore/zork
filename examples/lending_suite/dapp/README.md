@@ -1,6 +1,6 @@
 # ZorkLend dApp (Cross-Chain Lending Showcase)
 
-**Live Demo (GitHub Pages):** https://dhotnetworks.github.io/zork-starter-lending/
+**Live Demo (GitHub Pages):** https://dhotcore.github.io/zork-starter-lending/
 
 A zero-build-step DeFi frontend driven directly by `examples/lending_suite/lending.zork` (compiled with `zorkc v0.4.5`):
 - **EVM Live**: Deploy native Zork bytecode (`3,807 B`) directly in the browser, connect **Local Anvil** (`http://127.0.0.1:8545`) or **MetaMask**, and run every lending, `CollateralNote` resource, and Chainlink `checkUpkeep` operation live.

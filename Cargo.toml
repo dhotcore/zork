@@ -18,7 +18,7 @@ members = [
 version = "0.4.8"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/DHOTNetworks/zork"
+repository = "https://github.com/dhotcore/zork"
 keywords = ["smart-contracts", "evm", "solana", "compiler", "web3"]
 categories = ["compilers", "command-line-utilities", "cryptography::cryptocurrencies"]
 

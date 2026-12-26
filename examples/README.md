@@ -34,11 +34,11 @@ Every contract in our **Production**, **Conformance**, **DAO**, **Token**, **Sup
 | **`ProdEscrow`** | [`production/`](production/prod_escrow.zork) | **PASS × 4** | **18/18** | **18/18** | `VERIFIED (2)` | — |
 | **`ProdMultisig`** | [`production/`](production/prod_multisig.zork) | **PASS × 4** | **16/16** | **16/16** | `VERIFIED (2)` | — |
 | **`ProdAmm`** | [`production/`](production/prod_amm.zork) | **PASS × 4** | **18/18** | **18/18** | `VERIFIED (3)` | — |
-| **`Web3Dao`** | [`dao_suite/`](dao_suite/) | **65/65 × 4 + 9/9 sub-modules** | Deployed (0 undef) | **18/18** (prior run) | `VERIFIED (3)` | [zork-starter-dao](https://github.com/DHOTNetworks/zork-starter-dao) |
-| **`FullToken` (11 contracts)** | [`token_suite/`](token_suite/) | **684/684** | **104/104 + 10 modules** | **104/104** | `VERIFIED (11/11)` | [zork-starter-token](https://github.com/DHOTNetworks/zork-starter-token) |
-| **`SupplyChainLedger`** | [`supply_chain_suite/`](supply_chain_suite/) | **152/152** (38 × 4) | **37/37** | **37/37** | `VERIFIED (2)` | [zork-starter-supply-chain](https://github.com/DHOTNetworks/zork-starter-supply-chain) |
-| **`ParametricInsurance`** | [`insurance_suite/`](insurance_suite/) | **116/116** (29 × 4) | **28/28** | **28/28** | `VERIFIED (2)` | [zork-starter-insurance](https://github.com/DHOTNetworks/zork-starter-insurance) |
-| **`CrossChainLending`** | [`lending_suite/`](lending_suite/) | **140/140** (35 × 4) | **33/33** | **33/33** | `VERIFIED (2)` | [zork-starter-lending](https://github.com/DHOTNetworks/zork-starter-lending) · [Live dApp](https://dhotnetworks.github.io/zork-starter-lending/) |
+| **`Web3Dao`** | [`dao_suite/`](dao_suite/) | **65/65 × 4 + 9/9 sub-modules** | Deployed (0 undef) | **18/18** (prior run) | `VERIFIED (3)` | [zork-starter-dao](https://github.com/dhotcore/zork-starter-dao) |
+| **`FullToken` (11 contracts)** | [`token_suite/`](token_suite/) | **684/684** | **104/104 + 10 modules** | **104/104** | `VERIFIED (11/11)` | [zork-starter-token](https://github.com/dhotcore/zork-starter-token) |
+| **`SupplyChainLedger`** | [`supply_chain_suite/`](supply_chain_suite/) | **152/152** (38 × 4) | **37/37** | **37/37** | `VERIFIED (2)` | [zork-starter-supply-chain](https://github.com/dhotcore/zork-starter-supply-chain) |
+| **`ParametricInsurance`** | [`insurance_suite/`](insurance_suite/) | **116/116** (29 × 4) | **28/28** | **28/28** | `VERIFIED (2)` | [zork-starter-insurance](https://github.com/dhotcore/zork-starter-insurance) |
+| **`CrossChainLending`** | [`lending_suite/`](lending_suite/) | **140/140** (35 × 4) | **33/33** | **33/33** | `VERIFIED (2)` | [zork-starter-lending](https://github.com/dhotcore/zork-starter-lending) · [Live dApp](https://dhotcore.github.io/zork-starter-lending/) |
 | **`CpiDao` & `SplBridge`** | [`solana_cpi/`](solana_cpi/) | *(Solana-native)* | **24/24** | **24/24** | — | — |
 
 ---

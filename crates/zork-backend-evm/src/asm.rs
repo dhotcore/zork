@@ -1890,31 +1890,55 @@ fn emit_fn_blocks(
                     ops.push(Op::SStore);
                 }
                 MirStmt::Destroy { target } => {
-                    let (rec_name, is_singleton) = match target {
-                        MirValue::Local(n) => (
-                            env.rec_params
-                                .get(n)
-                                .cloned()
-                                .unwrap_or_else(|| "record".to_string()),
-                            env.singleton_params.contains(n),
-                        ),
-                        _ => ("record".to_string(), false),
-                    };
-                    let base_slot = layout.slot_of_field("__destroyed", &rec_name);
-                    if is_singleton {
-                        ops.push(push_u64(base_slot));
-                    } else {
-                        emit_val_ops(target, env, layout, ops);
-                        ops.push(push_u64(base_slot));
+                    if matches!(target, MirValue::Field { .. }) {
+                        // Compute target field storage slot on stack: [t_slot]
+                        emit_target_slot_ops(target, env, layout, ops);
+                        let destroyed_base = layout.slot_of_field("__destroyed", "field");
+                        // Duplicate t_slot: [t_slot, t_slot]
+                        ops.push(Op::Dup1);
+                        // Compute mapSlot(t_slot, destroyed_base): [t_slot, d_slot]
+                        ops.push(push_u64(destroyed_base));
                         emit_map_slot_ops(env.scratch_off, ops);
+                        // Revert if already destroyed: [t_slot, d_slot]
+                        ops.push(Op::Dup1);
+                        ops.push(Op::SLoad);
+                        ops.push(Op::PushLabel(rev));
+                        ops.push(Op::JumpI);
+                        // Mark destroyed: sstore(d_slot, 1) -> [t_slot]
+                        ops.push(Op::Push1(1));
+                        ops.push(Op::Swap1);
+                        ops.push(Op::SStore);
+                        // Clear field storage slot: sstore(t_slot, 0) -> []
+                        ops.push(Op::Push0);
+                        ops.push(Op::Swap1);
+                        ops.push(Op::SStore);
+                    } else {
+                        let (rec_name, is_singleton) = match target {
+                            MirValue::Local(n) => (
+                                env.rec_params
+                                    .get(n)
+                                    .cloned()
+                                    .unwrap_or_else(|| "record".to_string()),
+                                env.singleton_params.contains(n),
+                            ),
+                            _ => ("record".to_string(), false),
+                        };
+                        let base_slot = layout.slot_of_field("__destroyed", &rec_name);
+                        if is_singleton {
+                            ops.push(push_u64(base_slot));
+                        } else {
+                            emit_val_ops(target, env, layout, ops);
+                            ops.push(push_u64(base_slot));
+                            emit_map_slot_ops(env.scratch_off, ops);
+                        }
+                        ops.push(Op::Dup1);
+                        ops.push(Op::SLoad);
+                        ops.push(Op::PushLabel(rev));
+                        ops.push(Op::JumpI);
+                        ops.push(Op::Push1(1));
+                        ops.push(Op::Swap1);
+                        ops.push(Op::SStore);
                     }
-                    ops.push(Op::Dup1);
-                    ops.push(Op::SLoad);
-                    ops.push(Op::PushLabel(rev));
-                    ops.push(Op::JumpI);
-                    ops.push(Op::Push1(1));
-                    ops.push(Op::Swap1);
-                    ops.push(Op::SStore);
                 }
                 MirStmt::Emit { event_name, args } => {
                     let sig = event_signature(event_name, mir);
@@ -1935,9 +1959,12 @@ fn emit_fn_blocks(
                     let has_runtime_dyn = data_args
                         .iter()
                         .any(|(arg, is_dyn)| *is_dyn && !matches!(arg, MirValue::Str(_)));
+                    let has_runtime_idx = indexed_args
+                        .iter()
+                        .any(|(arg, is_dyn)| *is_dyn && !matches!(arg, MirValue::Str(_)));
                     let init_tail = (data_args.len() as u64) * 32;
-                    let ev_data_base = if has_runtime_dyn {
-                        emit_scratch_base + 128
+                    let ev_data_base = if has_runtime_dyn || has_runtime_idx {
+                        emit_scratch_base + 224
                     } else {
                         emit_scratch_base
                     };
@@ -1945,6 +1972,9 @@ fn emit_fn_blocks(
                     let tmp_rel_mem = emit_scratch_base + 32;
                     let tmp_len_mem = emit_scratch_base + 64;
                     let tmp_pad_mem = emit_scratch_base + 96;
+                    let tmp_slot_mem = emit_scratch_base + 128;
+                    let tmp_d_mem = emit_scratch_base + 160;
+                    let tmp_idx_mem = emit_scratch_base + 192;
                     if has_runtime_dyn {
                         ops.push(push_u64(init_tail));
                         ops.push(push_u64(tail_mem));
@@ -2117,6 +2147,141 @@ fn emit_fn_blocks(
                                     ops.push(push_u64(tail_mem));
                                     ops.push(Op::MStore);
                                 }
+                            } else if matches!(arg, MirValue::Field { .. }) {
+                                let flbl_id = *env.label_counter;
+                                *env.label_counter += 1;
+                                let lbl_long = format!("ev_flong_{flbl_id}");
+                                let lbl_loop = format!("ev_floop_{flbl_id}");
+                                let lbl_done = format!("ev_fdone_{flbl_id}");
+                                // mstore(head_off, tail)
+                                ops.push(push_u64(tail_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(push_u64(head_off));
+                                ops.push(Op::MStore);
+                                // fs = slot; fh = sload(fs)
+                                emit_target_slot_ops(arg, env, layout, ops);
+                                ops.push(Op::Dup1);
+                                ops.push(push_u64(tmp_slot_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::SLoad);
+                                ops.push(Op::Dup1);
+                                ops.push(push_u64(tmp_rel_mem));
+                                ops.push(Op::MStore);
+                                // if (fh & 1) != 0 goto lbl_long
+                                ops.push(Op::Push1(1));
+                                ops.push(Op::And);
+                                ops.push(Op::PushLabelDyn(lbl_long.clone()));
+                                ops.push(Op::JumpI);
+                                // Short string: len = (fh & 0xff) >> 1; data = fh & ~0xff
+                                ops.push(Op::Push1(0xff));
+                                ops.push(push_u64(tmp_rel_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::And);
+                                ops.push(Op::Push1(1));
+                                ops.push(Op::Shr);
+                                ops.push(push_u64(tail_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(push_u64(ev_data_base));
+                                ops.push(Op::Add);
+                                ops.push(Op::MStore);
+                                ops.push(Op::Push1(0xff));
+                                ops.push(Op::Not);
+                                ops.push(push_u64(tmp_rel_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::And);
+                                ops.push(push_u64(tail_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(push_u64(ev_data_base + 32));
+                                ops.push(Op::Add);
+                                ops.push(Op::MStore);
+                                ops.push(Op::Push1(64));
+                                ops.push(push_u64(tail_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Add);
+                                ops.push(push_u64(tail_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::PushLabelDyn(lbl_done.clone()));
+                                ops.push(Op::Jump);
+                                // Long string:
+                                ops.push(Op::LabelDyn(lbl_long));
+                                ops.push(Op::JumpDest);
+                                ops.push(push_u64(tmp_rel_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Push1(1));
+                                ops.push(Op::Shr);
+                                ops.push(Op::Dup1);
+                                ops.push(push_u64(tmp_len_mem));
+                                ops.push(Op::MStore);
+                                ops.push(push_u64(tail_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(push_u64(ev_data_base));
+                                ops.push(Op::Add);
+                                ops.push(Op::MStore);
+                                // fd = keccak256(tmp_slot_mem, 32)
+                                ops.push(Op::Push1(32));
+                                ops.push(push_u64(tmp_slot_mem));
+                                ops.push(Op::Keccak256);
+                                ops.push(push_u64(tmp_d_mem));
+                                ops.push(Op::MStore);
+                                // idx = 0
+                                ops.push(Op::Push0);
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::LabelDyn(lbl_loop.clone()));
+                                ops.push(Op::JumpDest);
+                                ops.push(push_u64(tmp_len_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Lt);
+                                ops.push(Op::IsZero);
+                                ops.push(Op::PushLabelDyn(format!("{lbl_done}_tail")));
+                                ops.push(Op::JumpI);
+                                // mstore(ev_data_base + tail + 32 + idx, sload(fd + (idx >> 5)))
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Push1(5));
+                                ops.push(Op::Shr);
+                                ops.push(push_u64(tmp_d_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Add);
+                                ops.push(Op::SLoad);
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(push_u64(tail_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(push_u64(ev_data_base + 32));
+                                ops.push(Op::Add);
+                                ops.push(Op::Add);
+                                ops.push(Op::MStore);
+                                // idx += 32
+                                ops.push(Op::Push1(32));
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Add);
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::PushLabelDyn(lbl_loop));
+                                ops.push(Op::Jump);
+                                ops.push(Op::LabelDyn(format!("{lbl_done}_tail")));
+                                ops.push(Op::JumpDest);
+                                // tail += 32 + ((len + 31) & ~31)
+                                ops.push(push_u64(tmp_len_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Push1(31));
+                                ops.push(Op::Add);
+                                ops.push(Op::Push1(31));
+                                ops.push(Op::Not);
+                                ops.push(Op::And);
+                                ops.push(Op::Push1(32));
+                                ops.push(Op::Add);
+                                ops.push(push_u64(tail_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Add);
+                                ops.push(push_u64(tail_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::LabelDyn(lbl_done));
+                                ops.push(Op::JumpDest);
                             } else {
                                 ops.push(push_u64(tail_mem));
                                 ops.push(Op::MLoad);
@@ -2149,6 +2314,17 @@ fn emit_fn_blocks(
                             ops.push(Op::MStore);
                         }
                     }
+                    // Scratch buffer starts safely after encoded event data so dynamic topics never clobber data_args
+                    let push_scratch_addr = |ops: &mut Vec<Op>| {
+                        if has_runtime_dyn {
+                            ops.push(push_u64(tail_mem));
+                            ops.push(Op::MLoad);
+                            ops.push(push_u64(ev_data_base));
+                            ops.push(Op::Add);
+                        } else {
+                            ops.push(push_u64(ev_data_base + tail_off));
+                        }
+                    };
                     for (arg, is_dyn) in indexed_args.iter().rev() {
                         if *is_dyn {
                             if let MirValue::Str(s) = arg {
@@ -2157,7 +2333,6 @@ fn emit_fn_blocks(
                             } else if let MirValue::Local(pname) = arg {
                                 if env.param_offsets.contains_key(pname.as_str()) && !env.in_init {
                                     let p_off = env.param_offsets[pname.as_str()];
-                                    let scratch = emit_scratch_base + 512;
                                     // rel = calldataload(p_off), bounds-check, copy to scratch, keccak256
                                     ops.push(push_u64(p_off));
                                     ops.push(Op::CalldataLoad);
@@ -2200,15 +2375,108 @@ fn emit_fn_blocks(
                                     ops.push(Op::MLoad);
                                     ops.push(Op::Push1(36));
                                     ops.push(Op::Add);
-                                    ops.push(push_u64(scratch));
+                                    push_scratch_addr(ops);
                                     ops.push(Op::CalldataCopy);
                                     ops.push(push_u64(tmp_len_mem));
                                     ops.push(Op::MLoad);
-                                    ops.push(push_u64(scratch));
+                                    push_scratch_addr(ops);
                                     ops.push(Op::Keccak256);
                                 } else {
                                     emit_val_ops(arg, env, layout, ops);
                                 }
+                            } else if matches!(arg, MirValue::Field { .. }) {
+                                let flbl_id = *env.label_counter;
+                                *env.label_counter += 1;
+                                let lbl_long = format!("ev_tflong_{flbl_id}");
+                                let lbl_loop = format!("ev_tfloop_{flbl_id}");
+                                let lbl_hash = format!("ev_tfhash_{flbl_id}");
+                                // fs = slot; fh = sload(fs)
+                                emit_target_slot_ops(arg, env, layout, ops);
+                                ops.push(Op::Dup1);
+                                ops.push(push_u64(tmp_slot_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::SLoad);
+                                ops.push(Op::Dup1);
+                                ops.push(push_u64(tmp_rel_mem));
+                                ops.push(Op::MStore);
+                                // if (fh & 1) != 0 goto lbl_long
+                                ops.push(Op::Push1(1));
+                                ops.push(Op::And);
+                                ops.push(Op::PushLabelDyn(lbl_long.clone()));
+                                ops.push(Op::JumpI);
+                                // Short string: len = (fh & 0xff) >> 1; write data word to scratch
+                                ops.push(Op::Push1(0xff));
+                                ops.push(push_u64(tmp_rel_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::And);
+                                ops.push(Op::Push1(1));
+                                ops.push(Op::Shr);
+                                ops.push(push_u64(tmp_len_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::Push1(0xff));
+                                ops.push(Op::Not);
+                                ops.push(push_u64(tmp_rel_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::And);
+                                push_scratch_addr(ops);
+                                ops.push(Op::MStore);
+                                ops.push(Op::PushLabelDyn(lbl_hash.clone()));
+                                ops.push(Op::Jump);
+                                // Long string: len = fh >> 1; fd = keccak256(slot); loop copy to scratch
+                                ops.push(Op::LabelDyn(lbl_long));
+                                ops.push(Op::JumpDest);
+                                ops.push(push_u64(tmp_rel_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Push1(1));
+                                ops.push(Op::Shr);
+                                ops.push(push_u64(tmp_len_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::Push1(32));
+                                ops.push(push_u64(tmp_slot_mem));
+                                ops.push(Op::Keccak256);
+                                ops.push(push_u64(tmp_d_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::Push0);
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::LabelDyn(lbl_loop.clone()));
+                                ops.push(Op::JumpDest);
+                                ops.push(push_u64(tmp_len_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Lt);
+                                ops.push(Op::IsZero);
+                                ops.push(Op::PushLabelDyn(lbl_hash.clone()));
+                                ops.push(Op::JumpI);
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Push1(5));
+                                ops.push(Op::Shr);
+                                ops.push(push_u64(tmp_d_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Add);
+                                ops.push(Op::SLoad);
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MLoad);
+                                push_scratch_addr(ops);
+                                ops.push(Op::Add);
+                                ops.push(Op::MStore);
+                                ops.push(Op::Push1(32));
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MLoad);
+                                ops.push(Op::Add);
+                                ops.push(push_u64(tmp_idx_mem));
+                                ops.push(Op::MStore);
+                                ops.push(Op::PushLabelDyn(lbl_loop));
+                                ops.push(Op::Jump);
+                                // Hash scratch[0..len]
+                                ops.push(Op::LabelDyn(lbl_hash));
+                                ops.push(Op::JumpDest);
+                                ops.push(push_u64(tmp_len_mem));
+                                ops.push(Op::MLoad);
+                                push_scratch_addr(ops);
+                                ops.push(Op::Keccak256);
                             } else {
                                 emit_val_ops(arg, env, layout, ops);
                             }
@@ -3211,7 +3479,7 @@ pub fn assemble_mir_to_evm_with_options(mir: &MirModule, use_transient_guard: bo
     }
 
     if has_auto {
-        let automated_fns: Vec<(u32, Option<u64>)> = mir
+        let automated_fns: Vec<(u32, Option<u64>, &MirFunction)> = mir
             .functions
             .iter()
             .filter(|f| f.automated)
@@ -3249,7 +3517,7 @@ pub fn assemble_mir_to_evm_with_options(mir: &MirModule, use_transient_guard: bo
                 } else {
                     None
                 };
-                (sel, global_slot)
+                (sel, global_slot, f)
             })
             .collect();
 
@@ -3313,13 +3581,48 @@ pub fn assemble_mir_to_evm_with_options(mir: &MirModule, use_transient_guard: bo
         rt.push(Op::JumpI);
         rt.push(Op::Label("check_upkeep_no_cd"));
         rt.push(Op::JumpDest);
-        for (ai, (_sel, global_slot)) in automated_fns.iter().enumerate() {
+        for (ai, (_sel, global_slot, func)) in automated_fns.iter().enumerate() {
             if let Some(slot) = global_slot {
                 rt.push(push_u64(*slot));
                 rt.push(Op::SLoad);
                 rt.push(Op::Timestamp);
                 rt.push(Op::Lt);
                 rt.push(Op::IsZero);
+                if let Some(when_val) = &func.automated_when {
+                    let fn_rec_params = StorageLayout::record_params_of(func);
+                    let fn_singleton_params: HashSet<String> = func
+                        .params
+                        .iter()
+                        .filter(|(_, t, _)| is_singleton_param(mir, t))
+                        .map(|(n, _, _)| n.clone())
+                        .collect();
+                    if !crate::when_references_non_singleton_param(
+                        when_val,
+                        &fn_rec_params,
+                        &fn_singleton_params,
+                    ) {
+                        let empty_u64 = HashMap::new();
+                        let mut wenv = ValEnv {
+                            func_name: &func.name,
+                            is_action: false,
+                            param_offsets: &empty_u64,
+                            mem_locals: &empty_u64,
+                            storage_locals: &empty_u64,
+                            rec_params: &fn_rec_params,
+                            singleton_records: &mir.singleton_records,
+                            singleton_params: &fn_singleton_params,
+                            type_info: &type_info,
+                            scratch_off: 0x80,
+                            in_init: false,
+                            init_rt_len: 0,
+                            label_counter: &mut rt_label_counter,
+                        };
+                        emit_val_ops(when_val, &mut wenv, &mut layout, &mut rt);
+                        rt.push(Op::IsZero);
+                        rt.push(Op::IsZero);
+                        rt.push(Op::And);
+                    }
+                }
                 rt.push(Op::PushLabelDyn(format!("check_upkeep_ready_{ai}")));
                 rt.push(Op::JumpI);
             }
@@ -3340,7 +3643,7 @@ pub fn assemble_mir_to_evm_with_options(mir: &MirModule, use_transient_guard: bo
         rt.push(Op::Push1(0x80));
         rt.push(Op::Push0);
         rt.push(Op::Return);
-        for (ai, (sel, global_slot)) in automated_fns.iter().enumerate() {
+        for (ai, (sel, global_slot, _)) in automated_fns.iter().enumerate() {
             if global_slot.is_some() {
                 rt.push(Op::LabelDyn(format!("check_upkeep_ready_{ai}")));
                 rt.push(Op::JumpDest);
@@ -3465,7 +3768,7 @@ pub fn assemble_mir_to_evm_with_options(mir: &MirModule, use_transient_guard: bo
         rt.push(Op::Push1(224));
         rt.push(Op::Shr);
         // Allowlist check against automated action selectors
-        for (sel, _) in &automated_fns {
+        for (sel, _, _) in &automated_fns {
             rt.push(Op::Dup1);
             rt.push(Op::Push4(*sel));
             rt.push(Op::Eq);

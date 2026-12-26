@@ -9,27 +9,29 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Solana%20.ll%20SBPF%20v3-21%2F21%20PASS-9945FF?style=flat-square" alt="Solana ll" />
-  <img src="https://img.shields.io/badge/Solana%20.rs%20SBF-21%2F21%20PASS-22C55E?style=flat-square" alt="Solana rs" />
+  <img src="https://img.shields.io/badge/Solana%20.ll%20SBPF%20v3-24%2F24%20PASS-9945FF?style=flat-square" alt="Solana ll" />
+  <img src="https://img.shields.io/badge/Solana%20.rs%20SBF-24%2F24%20PASS-22C55E?style=flat-square" alt="Solana rs" />
   <img src="https://img.shields.io/badge/undefined%20symbols-0-22C55E?style=flat-square" alt="Zero undef" />
   <img src="https://img.shields.io/badge/EVM%20backend-untouched-blue?style=flat-square" alt="EVM untouched" />
 </p>
 
 ---
 
-## Achievement (`v0.4.1`)
+## Achievement (`v0.4.6`)
 
-Both Zork Solana backends (`emit_llvm_ir_with_options` `.ll` SBPF v3 **and** `emit_sbf_rust_crate` `.rs` SBF) now follow the **exact native Solana programming model** out of the box — with **zero lexer/parser changes** and **zero changes to `crates/zork-backend-evm/src/`**:
+Both Zork Solana backends (`emit_llvm_ir_with_options` `.ll` SBPF v3 **and** `emit_sbf_rust_crate` `.rs` SBF) now follow the **exact native Solana programming model** out of the box:
 
 - **Real `sol_invoke_signed_c` CPI** across two separately deployed Zork `.so` programs (`CpiDao → VotingToken`).
-- **PDA derivation & enforcement** via `seed ["..."]` (`sol_try_find_program_address`, rejecting mismatched accounts with `Custom(19)`).
+- **PDA derivation & enforcement** via Anchor-style `seed [...]` (including typed `u8`–`u256`/`i8`–`i256` little-endian integer seeds up to 32 bytes, `sol_try_find_program_address`, rejecting mismatched accounts with `Custom(19)`).
 - **Lossless 32-byte `Pubkey` KV storage** (paired `(lo: u128, hi: u128)` slots) and exact 32-byte equality checks.
-- **Built-in System Program & SPL Token CPI** (`create_account`, `initialize_mint`, PDA-signed `mint_to`, `transfer`, and `burn`).
+- **Anchor/Borsh `String`/`Bytes` & `Map<_, String/Bytes>`**, plus Anchor IDL `events`, `errors`, and `isSigner` metadata.
+- **Solana `Emit` logs** via `sol_log` in both `.ll` and `.rs` backends.
+- **Built-in System Program & SPL Token CPI** (`create_account`, `initialize_mint`, PDA-signed `mint_to`, `transfer`, and `burn`) with typed wrappers in `std/solana.zork`.
 - **Account & program security guards**: `num_accounts > 0` before PDA reads, `num_accounts >= 3` (`Custom(1)`) on CPI, `prog_info.executable != 0` (`Custom(8)`), and `require_owner(acct_idx, owner_prog_idx)` (`Custom(8)`).
 
 | Suite | `.ll` SBPF v3 `.so` | `.rs` `cargo-build-sbf` `.so` | Undefined Symbols |
 |---|---|---|---|
-| `examples/solana_cpi/test_live_cpi.py` (Agave `4.4.2`) | **21/21 PASS, 0 FAIL** | **21/21 PASS, 0 FAIL** | **0** |
+| `examples/solana_cpi/test_live_cpi.py` (Agave `4.4.2`) | **24/24 PASS, 0 FAIL** | **24/24 PASS, 0 FAIL** | **0** |
 
 Verified live on Agave `4.4.2`:
 - PDA mismatch rejected (`Custom(19)`) & valid PDA accepted

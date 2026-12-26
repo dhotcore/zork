@@ -1,6 +1,8 @@
 # Web3 DAO Template & Multi-File Compiler Test Suite (`examples/dao_suite/`)
 
-A modular, copy-ready Web3 DAO template written in **Zork v0.3** that exercises **all 8 `std::*` standard library modules** and **9 local sub-file imports** (`import modules::*`), covering every core requirement of a full production Web3 DAO.
+A modular, copy-ready Web3 DAO template written in **Zork v0.4.6** that exercises **all core `std::*` standard library modules** and **9 local sub-file imports** (`import modules::*`), covering every core requirement of a full production Web3 DAO.
+
+> See also `std/erc20.zork` (MetaMask-ready `singleton entity` EIP-20), `std/solana.zork` (Solana CPI wrappers), and `zorkc init <name>` for scaffolding new projects. `Dict<K, V>` and `Map<K, V>` are exact aliases.
 
 ## Architecture
 
@@ -51,6 +53,7 @@ All previously discovered critical vulnerabilities in `Web3Dao`, the EVM backend
 
 - **`cargo test --workspace`**: **117/117 passing, 0 warnings** (`evm`: 12, `solana`: 11, `checker`: 27, `fmt`: 3, `lsp`: 11, `syntax`: 21, `verify`: 32).
 - **`cargo clippy --workspace --all-targets -- -D warnings`**: **0 errors, 0 warnings**.
+- **Latest `v0.4.6` compiler support**: `singleton entity`, explicit `payable`/`msg_value` (non-payable default), `validate_evm_mir`, Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)`, custom `error` ABI/IDL wiring, typed integer suffixes (`E0221`), `E0222`, `--warn-zero-transfer` (`E0210`), `W0201`/`W0202` metadata warnings, Solana 32-byte native `Pubkey`, Anchor-style LE integer PDA seeds, Borsh `String`/`Bytes` (`Map<_, String/Bytes>`), Solana `Emit` logs, and Anchor IDL `events`/`errors`/`isSigner`.
 - **`zorkc check`**: 10/10 files pass (`Web3Dao`: 25 entities, 4 resources, 27 actions, 3 invariants).
 - **`zorkc verify` (Z3)**: **`VERIFIED: Web3Dao (3 invariants proved with Z3)`** (exit `0`).
 - **`solc --strict-assembly --optimize`**: Compiles both Shanghai and Cancun `web3dao.yul` cleanly.
@@ -90,7 +93,7 @@ All previously discovered critical vulnerabilities in `Web3Dao`, the EVM backend
 - Tracked all transaction signers (`signers: [u128; MAX_ACCOUNTS]`) for `by <expr>` authorization checks.
 - Added `has_signer` check and zero-address argument rejection (`17`) in `zork_init`, plus `INIT_KEY` check (`18`) in every action when an `init` exists.
 - Added strict `ix_len` bounds check (`9`) and removed silent zero-padding/8-byte truncation in `read_arg_u128`.
-- Fixed `emit_idl_json_from_mir` so scalar arguments are placed in `"args":[...]` and only `MirType::Record(_)` params are placed in `"accounts":[...]` with `"isSigner":false`.
+- Fixed `emit_idl_json_from_mir` so scalar arguments are placed in `"args":[...]` and only `MirType::Record(_)` params are placed in `"accounts":[...]` (with `isSigner`, `events`, and `errors` metadata).
 - Changed `kv_get` to call `sol_abort()` (`0xb6fc_1a11`) when the KV table is completely full (missing keys at empty slots still return `0`).
 
 #### Contract (`examples/dao_suite/dao.zork`)

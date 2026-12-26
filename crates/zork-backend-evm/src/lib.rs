@@ -385,15 +385,15 @@ fn emit_yul_stmt(
                 topic_hex.push_str(&format!("{b:02x}"));
             }
             let ev_decl = mir.events.iter().find(|e| e.name == *event_name);
-            let mut indexed_args = Vec::new();
+            let mut indexed_args: Vec<(&MirValue, bool)> = Vec::new();
             let mut data_args: Vec<(&MirValue, bool)> = Vec::new();
             for (i, arg) in args.iter().enumerate() {
+                let is_dyn = ev_decl
+                    .and_then(|e| e.params.get(i))
+                    .is_some_and(|(_, t)| is_dynamic_abi_type(t));
                 if ev_decl.is_some_and(|e| e.is_indexed(i)) && indexed_args.len() < 3 {
-                    indexed_args.push(arg);
+                    indexed_args.push((arg, is_dyn));
                 } else {
-                    let is_dyn = ev_decl
-                        .and_then(|e| e.params.get(i))
-                        .is_some_and(|(_, t)| is_dynamic_abi_type(t));
                     data_args.push((arg, is_dyn));
                 }
             }
@@ -401,62 +401,112 @@ fn emit_yul_stmt(
                 out.push_str(&format!("{indent}log1(0, 0, {topic_hex}) // event {sig}\n"));
             } else {
                 out.push_str(&format!("{indent}{{\n"));
-                let mut topics = vec![topic_hex];
-                for (i, arg) in indexed_args.iter().enumerate() {
-                    let is_dyn = ev_decl
-                        .and_then(|e| {
-                            args.iter()
-                                .position(|a| std::ptr::eq(a, *arg))
-                                .and_then(|idx| e.params.get(idx))
-                        })
-                        .is_some_and(|(_, t)| is_dynamic_abi_type(t));
-                    if is_dyn {
-                        if let MirValue::Str(s) = arg {
-                            let h = keccak256(s.as_bytes());
-                            let mut hex = String::with_capacity(66);
-                            hex.push_str("0x");
-                            for b in h {
-                                hex.push_str(&format!("{b:02x}"));
-                            }
-                            topics.push(hex);
-                            continue;
-                        }
-                    }
-                    let v = emit_val(arg, env, layout, in_init);
-                    out.push_str(&format!("{indent}  let _ev_t{i} := {v}\n"));
-                    topics.push(format!("_ev_t{i}"));
-                }
-                let (data_off, data_len) = if data_args.is_empty() {
-                    ("0".to_string(), "0".to_string())
+                let has_runtime_dyn = data_args
+                    .iter()
+                    .any(|(arg, is_dyn)| *is_dyn && !matches!(arg, MirValue::Str(_)));
+                let init_tail = data_args.len() * 32;
+                let (data_off, data_len, static_tail_len) = if data_args.is_empty() {
+                    ("0".to_string(), "0".to_string(), 0usize)
                 } else {
-                    let mut tail_off = data_args.len() * 32;
+                    if has_runtime_dyn {
+                        out.push_str(&format!("{indent}  let _ev_tail := {init_tail}\n"));
+                    }
+                    let mut tail_off = init_tail;
                     for (i, (arg, is_dyn)) in data_args.iter().enumerate() {
                         let head_off = (emit_mem_base as usize) + i * 32;
                         if *is_dyn {
-                            out.push_str(&format!("{indent}  mstore(0x{head_off:x}, {tail_off})\n"));
-                            let tail_abs = (emit_mem_base as usize) + tail_off;
                             match arg {
                                 MirValue::Str(s) => {
                                     let (len, words) = abi_encode_dynamic_words(s.as_bytes());
-                                    out.push_str(&format!("{indent}  mstore(0x{tail_abs:x}, {len})\n"));
-                                    for (wi, word) in words.iter().enumerate() {
-                                        let woff = tail_abs + 32 + wi * 32;
-                                        let mut hex = String::with_capacity(66);
-                                        hex.push_str("0x");
-                                        for b in word {
-                                            hex.push_str(&format!("{b:02x}"));
+                                    if has_runtime_dyn {
+                                        out.push_str(&format!("{indent}  mstore(0x{head_off:x}, _ev_tail)\n"));
+                                        out.push_str(&format!(
+                                            "{indent}  let _ev_tptr_{i} := add(0x{emit_mem_base:x}, _ev_tail)\n"
+                                        ));
+                                        out.push_str(&format!("{indent}  mstore(_ev_tptr_{i}, {len})\n"));
+                                        for (wi, word) in words.iter().enumerate() {
+                                            let woff = 32 + wi * 32;
+                                            let mut hex = String::with_capacity(66);
+                                            hex.push_str("0x");
+                                            for b in word {
+                                                hex.push_str(&format!("{b:02x}"));
+                                            }
+                                            out.push_str(&format!(
+                                                "{indent}  mstore(add(_ev_tptr_{i}, {woff}), {hex})\n"
+                                            ));
                                         }
-                                        out.push_str(&format!("{indent}  mstore(0x{woff:x}, {hex})\n"));
+                                        out.push_str(&format!(
+                                            "{indent}  _ev_tail := add(_ev_tail, {})\n",
+                                            32 + words.len() * 32
+                                        ));
+                                    } else {
+                                        out.push_str(&format!("{indent}  mstore(0x{head_off:x}, {tail_off})\n"));
+                                        let tail_abs = (emit_mem_base as usize) + tail_off;
+                                        out.push_str(&format!("{indent}  mstore(0x{tail_abs:x}, {len})\n"));
+                                        for (wi, word) in words.iter().enumerate() {
+                                            let woff = tail_abs + 32 + wi * 32;
+                                            let mut hex = String::with_capacity(66);
+                                            hex.push_str("0x");
+                                            for b in word {
+                                                hex.push_str(&format!("{b:02x}"));
+                                            }
+                                            out.push_str(&format!("{indent}  mstore(0x{woff:x}, {hex})\n"));
+                                        }
+                                        tail_off += 32 + words.len() * 32;
                                     }
-                                    tail_off += 32 + words.len() * 32;
+                                }
+                                MirValue::Local(pname) if env.param_names.contains(pname) && !in_init => {
+                                    out.push_str(&format!(
+                                        "{indent}  let _ev_rel_{i} := arg_{pname}\n\
+                                         {indent}  if or(lt(calldatasize(), 36), gt(_ev_rel_{i}, sub(calldatasize(), 36))) {{ revert(0, 0) }}\n\
+                                         {indent}  let _ev_len_{i} := calldataload(add(4, _ev_rel_{i}))\n\
+                                         {indent}  let _ev_pad_{i} := and(add(_ev_len_{i}, 31), not(31))\n\
+                                         {indent}  if gt(_ev_len_{i}, sub(calldatasize(), add(36, _ev_rel_{i}))) {{ revert(0, 0) }}\n\
+                                         {indent}  mstore(0x{head_off:x}, _ev_tail)\n\
+                                         {indent}  let _ev_tptr_{i} := add(0x{emit_mem_base:x}, _ev_tail)\n\
+                                         {indent}  mstore(_ev_tptr_{i}, _ev_len_{i})\n\
+                                         {indent}  calldatacopy(add(_ev_tptr_{i}, 32), add(36, _ev_rel_{i}), _ev_pad_{i})\n\
+                                         {indent}  _ev_tail := add(_ev_tail, add(32, _ev_pad_{i}))\n"
+                                    ));
+                                }
+                                MirValue::Field { .. } => {
+                                    let slot_expr = emit_target_slot_yul(arg, env, layout, in_init);
+                                    let scratch = env.scratch_off;
+                                    out.push_str(&format!(
+                                        "{indent}  let _ev_fs_{i} := {slot_expr}\n\
+                                         {indent}  let _ev_fh_{i} := sload(_ev_fs_{i})\n\
+                                         {indent}  mstore(0x{head_off:x}, _ev_tail)\n\
+                                         {indent}  let _ev_tptr_{i} := add(0x{emit_mem_base:x}, _ev_tail)\n\
+                                         {indent}  switch and(_ev_fh_{i}, 1)\n\
+                                         {indent}  case 0 {{\n\
+                                         {indent}    let _ev_fl_{i} := shr(1, and(_ev_fh_{i}, 0xff))\n\
+                                         {indent}    mstore(_ev_tptr_{i}, _ev_fl_{i})\n\
+                                         {indent}    mstore(add(_ev_tptr_{i}, 32), and(_ev_fh_{i}, not(0xff)))\n\
+                                         {indent}    _ev_tail := add(_ev_tail, 64)\n\
+                                         {indent}  }}\n\
+                                         {indent}  default {{\n\
+                                         {indent}    let _ev_fl_{i} := shr(1, _ev_fh_{i})\n\
+                                         {indent}    mstore(_ev_tptr_{i}, _ev_fl_{i})\n\
+                                         {indent}    mstore({scratch}, _ev_fs_{i})\n\
+                                         {indent}    let _ev_fd_{i} := keccak256({scratch}, 32)\n\
+                                         {indent}    for {{ let _ev_k_{i} := 0 }} lt(_ev_k_{i}, _ev_fl_{i}) {{ _ev_k_{i} := add(_ev_k_{i}, 32) }} {{\n\
+                                         {indent}      mstore(add(add(_ev_tptr_{i}, 32), _ev_k_{i}), sload(add(_ev_fd_{i}, shr(5, _ev_k_{i}))))\n\
+                                         {indent}    }}\n\
+                                         {indent}    let _ev_fp_{i} := and(add(_ev_fl_{i}, 31), not(31))\n\
+                                         {indent}    _ev_tail := add(_ev_tail, add(32, _ev_fp_{i}))\n\
+                                         {indent}  }}\n"
+                                    ));
                                 }
                                 _ => {
                                     let v = emit_val(arg, env, layout, in_init);
                                     out.push_str(&format!("{indent}  let _ev_d{i} := {v}\n"));
-                                    out.push_str(&format!("{indent}  mstore(0x{tail_abs:x}, 32)\n"));
-                                    let woff = tail_abs + 32;
-                                    out.push_str(&format!("{indent}  mstore(0x{woff:x}, _ev_d{i})\n"));
-                                    tail_off += 64;
+                                    out.push_str(&format!("{indent}  mstore(0x{head_off:x}, _ev_tail)\n"));
+                                    out.push_str(&format!(
+                                        "{indent}  let _ev_tptr_{i} := add(0x{emit_mem_base:x}, _ev_tail)\n"
+                                    ));
+                                    out.push_str(&format!("{indent}  mstore(_ev_tptr_{i}, 32)\n"));
+                                    out.push_str(&format!("{indent}  mstore(add(_ev_tptr_{i}, 32), _ev_d{i})\n"));
+                                    out.push_str(&format!("{indent}  _ev_tail := add(_ev_tail, 64)\n"));
                                 }
                             }
                         } else {
@@ -465,8 +515,78 @@ fn emit_yul_stmt(
                             out.push_str(&format!("{indent}  mstore(0x{head_off:x}, _ev_d{i})\n"));
                         }
                     }
-                    (format!("0x{emit_mem_base:x}"), tail_off.to_string())
+                    if has_runtime_dyn {
+                        (format!("0x{emit_mem_base:x}"), "_ev_tail".to_string(), 0usize)
+                    } else {
+                        (format!("0x{emit_mem_base:x}"), tail_off.to_string(), tail_off)
+                    }
                 };
+                let mut topics = vec![topic_hex];
+                for (i, (arg, is_dyn)) in indexed_args.iter().enumerate() {
+                    if *is_dyn {
+                        let sc_expr = if has_runtime_dyn {
+                            format!("add(0x{emit_mem_base:x}, _ev_tail)")
+                        } else {
+                            format!("0x{:x}", (emit_mem_base as usize) + static_tail_len)
+                        };
+                        match arg {
+                            MirValue::Str(s) => {
+                                let h = keccak256(s.as_bytes());
+                                let mut hex = String::with_capacity(66);
+                                hex.push_str("0x");
+                                for b in h {
+                                    hex.push_str(&format!("{b:02x}"));
+                                }
+                                topics.push(hex);
+                                continue;
+                            }
+                            MirValue::Local(pname) if env.param_names.contains(pname) && !in_init => {
+                                out.push_str(&format!(
+                                    "{indent}  let _ev_trel_{i} := arg_{pname}\n\
+                                     {indent}  if or(lt(calldatasize(), 36), gt(_ev_trel_{i}, sub(calldatasize(), 36))) {{ revert(0, 0) }}\n\
+                                     {indent}  let _ev_tlen_{i} := calldataload(add(4, _ev_trel_{i}))\n\
+                                     {indent}  if gt(_ev_tlen_{i}, sub(calldatasize(), add(36, _ev_trel_{i}))) {{ revert(0, 0) }}\n\
+                                     {indent}  let _ev_tsc_{i} := {sc_expr}\n\
+                                     {indent}  calldatacopy(_ev_tsc_{i}, add(36, _ev_trel_{i}), _ev_tlen_{i})\n\
+                                     {indent}  let _ev_t{i} := keccak256(_ev_tsc_{i}, _ev_tlen_{i})\n"
+                                ));
+                                topics.push(format!("_ev_t{i}"));
+                                continue;
+                            }
+                            MirValue::Field { .. } => {
+                                let slot_expr = emit_target_slot_yul(arg, env, layout, in_init);
+                                let scratch = env.scratch_off;
+                                out.push_str(&format!(
+                                    "{indent}  let _ev_tfs_{i} := {slot_expr}\n\
+                                     {indent}  let _ev_tfh_{i} := sload(_ev_tfs_{i})\n\
+                                     {indent}  let _ev_tsc_{i} := {sc_expr}\n\
+                                     {indent}  let _ev_t{i} := 0\n\
+                                     {indent}  switch and(_ev_tfh_{i}, 1)\n\
+                                     {indent}  case 0 {{\n\
+                                     {indent}    let _ev_tfl_{i} := shr(1, and(_ev_tfh_{i}, 0xff))\n\
+                                     {indent}    mstore(_ev_tsc_{i}, and(_ev_tfh_{i}, not(0xff)))\n\
+                                     {indent}    _ev_t{i} := keccak256(_ev_tsc_{i}, _ev_tfl_{i})\n\
+                                     {indent}  }}\n\
+                                     {indent}  default {{\n\
+                                     {indent}    let _ev_tfl_{i} := shr(1, _ev_tfh_{i})\n\
+                                     {indent}    mstore({scratch}, _ev_tfs_{i})\n\
+                                     {indent}    let _ev_tfd_{i} := keccak256({scratch}, 32)\n\
+                                     {indent}    for {{ let _ev_tk_{i} := 0 }} lt(_ev_tk_{i}, _ev_tfl_{i}) {{ _ev_tk_{i} := add(_ev_tk_{i}, 32) }} {{\n\
+                                     {indent}      mstore(add(_ev_tsc_{i}, _ev_tk_{i}), sload(add(_ev_tfd_{i}, shr(5, _ev_tk_{i}))))\n\
+                                     {indent}    }}\n\
+                                     {indent}    _ev_t{i} := keccak256(_ev_tsc_{i}, _ev_tfl_{i})\n\
+                                     {indent}  }}\n"
+                                ));
+                                topics.push(format!("_ev_t{i}"));
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                    let v = emit_val(arg, env, layout, in_init);
+                    out.push_str(&format!("{indent}  let _ev_t{i} := {v}\n"));
+                    topics.push(format!("_ev_t{i}"));
+                }
                 let log_op = match topics.len() {
                     1 => "log1",
                     2 => "log2",
@@ -630,27 +750,42 @@ fn emit_yul_stmt(
             ));
         }
         MirStmt::Destroy { target } => {
-            let (rec_name, is_singleton) = match target {
-                MirValue::Local(n) => (
-                    env.rec_params
-                        .get(n)
-                        .cloned()
-                        .unwrap_or_else(|| "record".to_string()),
-                    env.singleton_params.contains(n),
-                ),
-                _ => ("record".to_string(), false),
-            };
-            let base_slot = layout.slot_of_field("__destroyed", &rec_name);
-            let slot_expr = if is_singleton {
-                base_slot.to_string()
-            } else {
-                let target_val = emit_val(target, env, layout, in_init);
+            if matches!(target, MirValue::Field { .. }) {
+                let target_slot = emit_target_slot_yul(target, env, layout, in_init);
+                let destroyed_base = layout.slot_of_field("__destroyed", "field");
                 let map_fn = map_slot_fn_name(in_init);
-                format!("{map_fn}({target_val}, {base_slot})")
-            };
-            out.push_str(&format!(
-                "{indent}{{\n{indent}  let _d_slot := {slot_expr}\n{indent}  if sload(_d_slot) {{ revert(0, 0) }}\n{indent}  sstore(_d_slot, 1)\n{indent}}}\n"
-            ));
+                out.push_str(&format!(
+                    "{indent}{{\n\
+                     {indent}  let _t_slot := {target_slot}\n\
+                     {indent}  let _d_slot := {map_fn}(_t_slot, {destroyed_base})\n\
+                     {indent}  if sload(_d_slot) {{ revert(0, 0) }}\n\
+                     {indent}  sstore(_d_slot, 1)\n\
+                     {indent}  sstore(_t_slot, 0)\n\
+                     {indent}}}\n"
+                ));
+            } else {
+                let (rec_name, is_singleton) = match target {
+                    MirValue::Local(n) => (
+                        env.rec_params
+                            .get(n)
+                            .cloned()
+                            .unwrap_or_else(|| "record".to_string()),
+                        env.singleton_params.contains(n),
+                    ),
+                    _ => ("record".to_string(), false),
+                };
+                let base_slot = layout.slot_of_field("__destroyed", &rec_name);
+                let slot_expr = if is_singleton {
+                    base_slot.to_string()
+                } else {
+                    let target_val = emit_val(target, env, layout, in_init);
+                    let map_fn = map_slot_fn_name(in_init);
+                    format!("{map_fn}({target_val}, {base_slot})")
+                };
+                out.push_str(&format!(
+                    "{indent}{{\n{indent}  let _d_slot := {slot_expr}\n{indent}  if sload(_d_slot) {{ revert(0, 0) }}\n{indent}  sstore(_d_slot, 1)\n{indent}}}\n"
+                ));
+            }
         }
     }
 }
@@ -907,6 +1042,76 @@ fn emit_yul_fn_body(
     }
 }
 
+/// Validates that a `MirModule` can be lowered cleanly to EVM without panicking.
+///
+/// Rejects `MirStmt::ExternalCall` statements that lack an explicit callee address
+/// (such as Solana-only CPI helpers like `system_create_account`).
+pub fn validate_evm_mir(mir: &MirModule) -> Result<(), String> {
+    let type_info = ModuleTypeInfo::from_mir(mir);
+    for func in mir.init.iter().chain(mir.functions.iter()) {
+        let rec_params: HashMap<String, String> = func
+            .params
+            .iter()
+            .filter_map(|(n, t, _)| {
+                if let MirType::Record(r) = t {
+                    Some((n.clone(), r.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let in_init = mir.init.as_ref().is_some_and(|i| std::ptr::eq(i, func));
+        let param_names: HashSet<&str> = func.params.iter().map(|(n, _, _)| n.as_str()).collect();
+        for bb in &func.blocks {
+            for stmt in &bb.stmts {
+                if let MirStmt::ExternalCall { target, args } = stmt {
+                    let resolved = resolve_external_call(target, args, &func.name, &type_info, &rec_params);
+                    if resolved.callee.is_none() {
+                        return Err(format!(
+                            "EVM backend: external call '{target}' in '{}' is missing an explicit callee address; pass an Address argument or use `callee::{target}(...)`, or compile with `--target solana`",
+                            func.name
+                        ));
+                    }
+                    for arg in resolved.call_args {
+                        let is_dyn = type_info
+                            .infer_val_type(&func.name, arg, &rec_params)
+                            .is_some_and(|t| is_dynamic_abi_type(&t));
+                        if !is_dyn {
+                            continue;
+                        }
+                        let supported = match arg {
+                            MirValue::Str(_) | MirValue::Field { .. } => true,
+                            MirValue::Local(pname) => !in_init && param_names.contains(pname.as_str()),
+                            _ => false,
+                        };
+                        if !supported {
+                            return Err(format!(
+                                "EVM backend: external call '{target}' in '{}' passes an unsupported dynamic String/Bytes argument (only literals, storage fields, and action/view parameters are supported on EVM)",
+                                func.name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Fallible variant of [`emit_yul_from_mir`] that returns a compile-time error instead of panicking.
+pub fn try_emit_yul_from_mir(mir: &MirModule) -> Result<String, String> {
+    try_emit_yul_from_mir_with_options(mir, false)
+}
+
+/// Fallible variant of [`emit_yul_from_mir_with_options`] that returns a compile-time error instead of panicking.
+pub fn try_emit_yul_from_mir_with_options(
+    mir: &MirModule,
+    use_transient_guard: bool,
+) -> Result<String, String> {
+    validate_evm_mir(mir)?;
+    Ok(emit_yul_from_mir_with_options(mir, use_transient_guard))
+}
+
 /// Lowers a typed `MirModule` into strict, auditable EVM Yul (Shanghai `sload`/`sstore` guard).
 pub fn emit_yul_from_mir(mir: &MirModule) -> String {
     emit_yul_from_mir_with_options(mir, false)
@@ -1111,7 +1316,7 @@ pub fn emit_yul_from_mir_with_options(mir: &MirModule, use_transient_guard: bool
     }
 
     // Emit Chainlink-compatible checkUpkeep(bytes) / performUpkeep(bytes) when any action is automated
-    let automated_fns: Vec<(u32, Option<u64>)> = mir
+    let automated_fns: Vec<(u32, Option<u64>, Option<&zork_ir::mir::MirFunction>)> = mir
         .functions
         .iter()
         .filter(|f| f.automated)
@@ -1149,7 +1354,7 @@ pub fn emit_yul_from_mir_with_options(mir: &MirModule, use_transient_guard: bool
             } else {
                 None
             };
-            (sel, global_slot)
+            (sel, global_slot, Some(f))
         })
         .collect();
 
@@ -1172,10 +1377,48 @@ pub fn emit_yul_from_mir_with_options(mir: &MirModule, use_transient_guard: bool
         out.push_str("        let _needed := 0\n");
         out.push_str("        let _pdata_len := 0\n");
         out.push_str("        let _pdata_word := 0\n");
-        for (sel, global_slot) in &automated_fns {
+        for (sel, global_slot, func_opt) in &automated_fns {
             if let Some(slot) = global_slot {
+                let time_ok = format!("iszero(lt(timestamp(), sload({slot})))");
+                let cond_expr = if let Some(func) = func_opt {
+                    if let Some(when_val) = &func.automated_when {
+                        let fn_rec_params = StorageLayout::record_params_of(func);
+                        let fn_singleton_params: HashSet<String> = func
+                            .params
+                            .iter()
+                            .filter(|(_, t, _)| is_singleton_param(mir, t))
+                            .map(|(n, _, _)| n.clone())
+                            .collect();
+                        let references_non_singleton_param = when_references_non_singleton_param(
+                            when_val,
+                            &fn_rec_params,
+                            &fn_singleton_params,
+                        );
+                        if references_non_singleton_param {
+                            time_ok
+                        } else {
+                            let param_names = HashSet::new();
+                            let wenv = YulEnv {
+                                func_name: &func.name,
+                                is_action: false,
+                                rec_params: &fn_rec_params,
+                                singleton_records: &mir.singleton_records,
+                                singleton_params: &fn_singleton_params,
+                                param_names: &param_names,
+                                type_info: &type_info,
+                                scratch_off: 0,
+                            };
+                            let when_yul = emit_val(when_val, &wenv, &mut layout, false);
+                            format!("and({time_ok}, iszero(iszero({when_yul})))")
+                        }
+                    } else {
+                        time_ok
+                    }
+                } else {
+                    time_ok
+                };
                 out.push_str(&format!(
-                    "        if and(iszero(_needed), iszero(lt(timestamp(), sload({slot})))) {{\n          _needed := 1\n          _pdata_len := add(4, _cd_len)\n          _pdata_word := shl(224, 0x{sel:08x})\n        }}\n"
+                    "        if and(iszero(_needed), {cond_expr}) {{\n          _needed := 1\n          _pdata_len := add(4, _cd_len)\n          _pdata_word := shl(224, 0x{sel:08x})\n        }}\n"
                 ));
             }
         }
@@ -1205,7 +1448,7 @@ pub fn emit_yul_from_mir_with_options(mir: &MirModule, use_transient_guard: bool
         out.push_str("        if gt(_len, sub(calldatasize(), _ptr)) { revert(0, 0) }\n");
         out.push_str("        let _target_sel := shr(224, calldataload(_ptr))\n");
         out.push_str("        let _allowed := 0\n");
-        for (sel, _) in &automated_fns {
+        for (sel, _, _) in &automated_fns {
             out.push_str(&format!(
                 "        if eq(_target_sel, 0x{sel:08x}) {{ _allowed := 1 }}\n"
             ));
@@ -1407,6 +1650,37 @@ pub fn emit_yul(module: &ZirModule) -> String {
     out
 }
 
+pub(crate) fn when_references_non_singleton_param(
+    val: &MirValue,
+    rec_params: &HashMap<String, String>,
+    singleton_params: &HashSet<String>,
+) -> bool {
+    match val {
+        MirValue::Local(n) => !singleton_params.contains(n),
+        MirValue::Field { base, .. } => {
+            rec_params.contains_key(base) && !singleton_params.contains(base)
+        }
+        MirValue::Index { base, index } => {
+            when_references_non_singleton_param(base, rec_params, singleton_params)
+                || when_references_non_singleton_param(index, rec_params, singleton_params)
+        }
+        MirValue::Not(inner) => {
+            when_references_non_singleton_param(inner, rec_params, singleton_params)
+        }
+        MirValue::Binary { lhs, rhs, .. } => {
+            when_references_non_singleton_param(lhs, rec_params, singleton_params)
+                || when_references_non_singleton_param(rhs, rec_params, singleton_params)
+        }
+        MirValue::MapLiteral(entries) => entries.iter().any(|(k, v)| {
+            when_references_non_singleton_param(k, rec_params, singleton_params)
+                || when_references_non_singleton_param(v, rec_params, singleton_params)
+        }),
+        MirValue::Bool(_) | MirValue::Int(_) | MirValue::Str(_) | MirValue::Caller | MirValue::Owner => {
+            false
+        }
+    }
+}
+
 pub fn emit_abi_json_from_mir(mir: &MirModule) -> String {
     let mut entries = Vec::new();
     let mut seen_events = std::collections::BTreeSet::new();
@@ -1505,6 +1779,28 @@ pub fn emit_abi_json_from_mir(mir: &MirModule) -> String {
                 ev_inputs.join(",")
             ));
         }
+    }
+    for err in &mir.errors {
+        let err_inputs: Vec<String> = err
+            .params
+            .iter()
+            .map(|(n, t)| format!(r#"{{"name":"{n}","type":"{}"}}"#, abi_type_name(t)))
+            .collect();
+        entries.push(format!(
+            r#"  {{"type":"error","name":"{}","inputs":[{}]}}"#,
+            err.name,
+            err_inputs.join(",")
+        ));
+    }
+    if mir.functions.iter().any(|f| f.automated) {
+        entries.push(
+            r#"  {"type":"function","name":"checkUpkeep","inputs":[{"name":"checkData","type":"bytes"}],"outputs":[{"name":"upkeepNeeded","type":"bool"},{"name":"performData","type":"bytes"}],"stateMutability":"view"}"#
+                .to_string(),
+        );
+        entries.push(
+            r#"  {"type":"function","name":"performUpkeep","inputs":[{"name":"performData","type":"bytes"}],"outputs":[],"stateMutability":"nonpayable"}"#
+                .to_string(),
+        );
     }
     format!("[\n{}\n]\n", entries.join(",\n"))
 }

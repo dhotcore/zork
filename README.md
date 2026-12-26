@@ -46,11 +46,11 @@ zorkc init my-contract     # Scaffold a new project with std/ + CI
 
 Zork reads like a real contract — no inheritance mazes, no `#[derive(Accounts)]` boilerplate, and no silent missing auth checks — while enforcing **Move-like linear resource safety**, **compile-time Checks-Effects-Interactions (CEI)**, **checked arithmetic with decimal units**, **mandatory authorization**, and **Z3 SMT invariant proofs**.
 
-## Highlights (v0.4.5+)
+## Highlights (v0.4.6)
 
-- **Full Anchor/Borsh `String`/`Bytes` & 32-Byte `Pubkey` Parity on Solana**: Length-prefixed 16-byte chunked KV storage (with trailing-chunk clearing on shrink/overwrite), Borsh `u32 LE + raw bytes` wire encoding/decoding (`Custom(9)` on truncation/overflow), `Map<_, String>` / `Map<_, Bytes>` inference, and lossless 32-byte `Pubkey` args, fields, owner checks, and multi-signer verification (`MAX_ACCOUNTS = 16`).
+- **Full Anchor/Borsh `String`/`Bytes` & 32-Byte `Pubkey` Parity on Solana**: Length-prefixed 16-byte chunked KV storage (with trailing-chunk clearing on shrink/overwrite), Borsh `u32 LE + raw bytes` wire encoding/decoding (`Custom(9)` on truncation/overflow), `Map<_, String>` / `Map<_, Bytes>` inference (`Dict<K, V>` and `Map<K, V>` are exact aliases), Solana `Emit` logs, Anchor IDL `events`/`errors`/`isSigner`, and lossless 32-byte `Pubkey` args, fields, owner checks, and multi-signer verification (`MAX_ACCOUNTS = 16`).
 - **Native Solana CPI, PDAs & SPL Token**: Real `sol_invoke_signed_c` cross-program calls (`CpiDao → VotingToken`), typed Anchor-style PDA `seed [...]` validation (including `u8`–`u256`/`i8`–`i256` 32-byte LE literal seeds, `Custom(19)`), System Program & PDA-signed SPL Token CPI helpers with pre-CPI owner/writable guards — live-verified on **Agave `4.4.2`** in **both** `.ll` SBPF v3 and `.rs` SBF. See [examples/solana_cpi/README.md](examples/solana_cpi/README.md).
-- **Solidity-Style EVM Singletons, `payable`, `ExternalCall` & Gas Opts**: Explicit `singleton entity` omits `bytes32` record IDs from EVM ABIs/selectors/calldata; explicit opt-in `payable action` + `msg_value` (non-payable default, rejected atomically on Solana under `--target all`); real `CALL`/`STATICCALL` `ExternalCall` with revert bubbling; Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)` with `checkData` forwarding; overflow-safe dynamic calldata bounds checks; and native assembler gas optimizations.
+- **Solidity-Style EVM Singletons, `payable`, `ExternalCall`, Custom Errors & Gas Opts**: Explicit `singleton entity` omits `bytes32` record IDs from EVM ABIs/selectors/calldata (see `std/erc20.zork` & `examples/token_suite/modules/erc20_standard.zork`; keyed `entity` records remain available and are used in `std/token.zork`, `examples/token.zork`, `prod_token.zork`, and `token_suite/token.zork`); explicit opt-in `payable action` + `msg_value` (non-payable default, rejected atomically on Solana under `--target all`); custom `error` ABI/IDL wiring; pre-emit `validate_evm_mir`; real `CALL`/`STATICCALL` `ExternalCall` with revert bubbling; Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)` with `checkData` forwarding; overflow-safe dynamic calldata bounds checks; and native assembler gas optimizations.
 - **Typed Integer Suffixes & Range Validation (`E0221`)**: First-class `1u8`, `42u64`, `0xffu8`, `1_000u64`, `-5i32`, `u256`, `i256` literals parsed end-to-end across lexer, parser, checker (`E0221` out-of-range/negative-unsigned errors), Z3 verifier, EVM, and Solana.
 - **Zero-`solc` Direct EVM Bytecode Assembler**: Emits deployable `.bin` directly in pure Rust across **Shanghai** (`PUSH0`), **Cancun** (EIP-1153 `TLOAD`/`TSTORE`/`MCOPY`), and **Osaka** (EIP-7939 `CLZ`), alongside auditable strict **Yul** and Ethereum **Keccak-256 ABI JSON**.
 - **Sound Formal Verification (`zork-verify` + Z3)**: Inductive action-step proofs, SSA `init` modeling, entity defaults, sound pre-state nested `Dict`/`Array` domain bounds, and `INIT_CHECK` satisfiability guards.
@@ -111,7 +111,9 @@ Every suite below passes **Z3 formal verification**, **all 4 EVM variants** on l
 | `E0210` | Opt-in warning (`--warn-zero-transfer`) for unguarded zero-amount transfers |
 | `E0220` | Rejects duplicate parameters of the same `singleton entity` in one function |
 | `E0221` | Rejects out-of-range or negative-unsigned typed integer literals (`300u8`, `-1u8`, `128i8`) |
+| `E0222` | Rejects bare decimal literals (use scaled integers with `Amount<T, decimals: N>`) |
 | `E0309` | Limits events to at most 3 `indexed` parameters |
+| `W0201` / `W0202` | Metadata-only warnings for `upgradeable by` (`W0201`) and `@attr(...)` decorators (`W0202`) |
 
 ---
 

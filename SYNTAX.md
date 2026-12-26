@@ -2,12 +2,12 @@
   <img src="assets/zork-logo.svg" alt="Zork Logo" width="84" height="84" />
 </p>
 
-# Zork Language — Complete Specification & EBNF Grammar (v0.4.5)
+# Zork Language — Complete Specification & EBNF Grammar (v0.4.6)
 
 ## Design Philosophy
 **Zork** is a flat, declarative, safety-first smart contract language designed to replace **Solidity** (EVM) and **Anchor/Rust** (Solana), compiling from a shared typed Control-Flow MIR (`MirModule`) directly to:
-- **EVM**: Pure-Rust native bytecode assembler (`.bin`, Shanghai/Cancun/Osaka, zero `solc` required) + auditable strict Yul (`.yul`) + Keccak-256 `.abi.json` (with `singleton entity`, explicit `payable`, dynamic `String`/`Bytes`, `indexed` event topics, and Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)`).
-- **Solana**: Standalone `sbf-solana-solana` LLVM IR (`.ll` → SBPF v3 `.so` via `--emit-sbf`, 0 undefined symbols) + zero-dependency `no_std` Rust SBF crate (`.rs`) + Anchor-compatible `.idl.json` (32-byte native `Pubkey` wire ABI, Anchor/Borsh `String`/`Bytes`, typed PDA seeds up to 32-byte LE, `MAX_ACCOUNTS = 16`, and `sol_invoke_signed_c` CPI helpers).
+- **EVM**: Pure-Rust native bytecode assembler (`.bin`, Shanghai/Cancun/Osaka, zero `solc` required) + auditable strict Yul (`.yul`) + Keccak-256 `.abi.json` (with `singleton entity`, explicit `payable` + `msg_value`, custom `error` ABI wiring, `validate_evm_mir`, dynamic `String`/`Bytes`, `indexed` event topics, and Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)`).
+- **Solana**: Standalone `sbf-solana-solana` LLVM IR (`.ll` → SBPF v3 `.so` via `--emit-sbf`, 0 undefined symbols) + zero-dependency `no_std` Rust SBF crate (`.rs`) + Anchor-compatible `.idl.json` (32-byte native `Pubkey` wire ABI, Anchor/Borsh `String`/`Bytes`, `Map<_, String/Bytes>`, typed PDA seeds up to 32-byte LE, `Emit` logs, Anchor IDL `events`/`errors`/`isSigner`, `MAX_ACCOUNTS = 16`, and `sol_invoke_signed_c` CPI helpers).
 
 ## Safety & Diagnostic Codes (`E0001`–`E0309`)
 - `E0001`–`E0006`: 2-space indent, no tabs, no `!` (use `not`), closed strings, valid hex literals & typed integer suffixes.
@@ -24,7 +24,14 @@
 - `E0210`: Opt-in warning (`--warn-zero-transfer`) for unguarded zero-amount transfers.
 - `E0220`: Duplicate parameters of the same `singleton entity` in one function.
 - `E0221`: Out-of-range or negative-unsigned typed integer literal (e.g., `300u8`, `-1u8`, `128i8`).
+- `E0222`: Decimal literal is not supported; use scaled integer units with `Amount<T, decimals: N>`.
 - `E0309`: More than 3 `indexed` parameters on an event.
+- `W0201` (warning): `upgradeable by` is recorded as metadata only (proxy upgrade codegen is not yet emitted).
+- `W0202` (warning): `@attr(...)` decorator is recorded as metadata only and is not applied by backends.
+
+## Aliases & State Modeling
+- **`Dict<K, V>` and `Map<K, V>`** are exact aliases for the same mapping type (including `Map<_, String>` / `Map<_, Bytes>` and nested mappings). `Dict<K, V>` is the idiomatic spelling used across most examples.
+- **`singleton entity` vs keyed `entity`**: Use `singleton entity` for Solidity-style single-instance global storage (omits `bytes32` record IDs from EVM ABIs/selectors; e.g. `std/erc20.zork`, `examples/token_suite/modules/erc20_standard.zork`). Standard keyed `entity` records expose `bytes32` record handles on EVM (used by `std/token.zork`, `examples/token.zork`, `examples/production/prod_token.zork`, and `examples/token_suite/token.zork`).
 
 ## Typed Integer Literals & Suffixes
 - Supported suffixes: `u8`, `u16`, `u32`, `u64`, `u128`, `u256`, `i8`, `i16`, `i32`, `i64`, `i128`, `i256`.

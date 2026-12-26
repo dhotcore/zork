@@ -120,7 +120,11 @@ impl StorageLayout {
                             self.preallocate_val(arg, &rec_params);
                         }
                     }
-                    _ => {}
+                    MirStmt::ExternalCall { args, .. } => {
+                        for arg in args {
+                            self.preallocate_val(arg, &rec_params);
+                        }
+                    }
                 }
             }
             match &bb.terminator {

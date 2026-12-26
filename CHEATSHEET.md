@@ -2,13 +2,13 @@
   <img src="assets/zork-logo.svg" alt="Zork Logo" width="84" height="84" />
 </p>
 
-# Zork Cheat Sheet & Comparison Guide (v0.4.1)
+# Zork Cheat Sheet & Comparison Guide (v0.4.6)
 
 **Coming from Solidity (`0.8.x` / Cancun / Osaka) or Rust / Anchor (`0.30+` / Agave `4.4.2`)?**
 
 This guide maps **every single keyword, type, declaration, statement, safety rule, error code, and backend behavior** in Zork directly against **Solidity** and **Rust / Anchor** so you can read, write, verify, and ship cross-chain smart contracts from day one.
 
-> Everything in this guide is verified against the `v0.4.1` Zork compiler source (`zork-syntax`, `zork-checker`, `zork-backend-evm`, `zork-backend-solana`) and live-tested examples.
+> Everything in this guide is verified against the `v0.4.6` Zork compiler source (`zork-syntax`, `zork-checker`, `zork-backend-evm`, `zork-backend-solana`) and live-tested examples.
 
 ---
 
@@ -32,7 +32,7 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 
 ## 1. At-a-Glance Comparison
 
-| Concept | Solidity (`0.8.x`) | Rust / Anchor (`0.30+`) | **Zork (`v0.4.1`)** |
+| Concept | Solidity (`0.8.x`) | Rust / Anchor (`0.30+`) | **Zork (`v0.4.6`)** |
 |---|---|---|---|
 | **Syntax style** | C-like, `{}` braces, `;`, inheritance | Rust macros (`#[program]`, `#[derive(Accounts)]`) | **Flat, 2-space indented, clause-based** |
 | **Contract container** | `contract Foo is Bar { ... }` | `#[program] pub mod foo { ... }` | `contract Foo implements Bar` |
@@ -64,10 +64,10 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 ```text
 .zork source
   -> zork-syntax         (2-space indent lexer, AST, Dict literals, indexed events, singleton)
-  -> zork-checker        (safety checks E0201-E0220 & E0309 + AST -> ZIR & typed CFG MIR)
+  -> zork-checker        (safety checks E0201-E0222, W0201/W0202, E0309, --warn-zero-transfer/E0210 + AST -> ZIR & typed CFG MIR)
   -> zork-ir             (ZirModule + Control-Flow MirModule)
   -> zork-verify         (SMT-LIB2 encoder + inductive action proofs -> Z3 solver)
-  -> zork-backend-evm    (MIR -> direct .bin bytecode + strict Yul + Keccak-256 ABI JSON)
+  -> zork-backend-evm    (validate_evm_mir + MIR -> direct .bin bytecode + strict Yul + Keccak-256 ABI JSON, payable/msg_value, checkData)
   -> zork-backend-solana (MIR -> SBPF v3 LLVM IR .ll/.so + no_std Rust SBF crate + IDL JSON)
   -> zorkc / zork-lsp / zork-fmt / zork-wasm (Zork Studio IDE)
 ```
@@ -80,7 +80,7 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 | `entity Pool` | Passed by `bytes32` record ID; field slots allocated deterministically via `StorageLayout`. | Stored in 128-bit dual-hash KV store (`const_hash_key_128`, FNV-1a + SplitMix, lowest bit `1`). |
 | `entity DaoState` + `seed ["dao_state"]` | Parsed and ignored on EVM. | Validates `accounts[0]` matches `find_program_address(["dao_state"], program_id)` (`Custom(19)` on mismatch); reuses PDA + bump for `sol_invoke_signed_c`. Exported in `.idl.json`. |
 | `resource TokenBalance` | Linear value semantics enforced at compile time (`E0203`, `E0208`); fields stored in slots like entities. | Same linear checks at compile time; 128-bit KV storage at runtime. |
-| `Dict<K, V>` / `Map<K, V>` | Keccak-256 keyed EVM mappings (supports nested `Dict<K1, Dict<K2, V>>`). ABI fallback type `bytes32`. | 128-bit `hash_combine_128` keys. |
+| `Dict<K, V>` / `Map<K, V>` | Keccak-256 keyed EVM mappings (exact aliases; supports nested `Dict<K1, Dict<K2, V>>`). ABI fallback type `bytes32`. | 128-bit `hash_combine_128` keys, including `Map<_, String>` / `Map<_, Bytes>`. |
 | `Address` | 20-byte `address` (`0x0` rejected on `init` / non-`anyone` auth). | **Lossless 32-byte `Pubkey`** stored as paired `(lo: u128, hi: u128)` slots with exact 32-byte equality. |
 | `String` / `Bytes` returns | Dynamic ABI head/tail encoding (`name()`, `symbol()` work directly in wallets/ethers/viem). | Returned via `sol_set_return_data`. |
 
@@ -93,17 +93,18 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 - **Slot `1`** (`OWNER_SLOT`): Always reserved for the contract deployer (`owner`).
 - **Selectors**: Genuine Ethereum Keccak-256 4-byte function selectors.
 - **Events**: `LOG1`–`LOG4` with canonical 32-byte `keccak256("Event(type1,type2,...)")` topic0 plus up to 3 `indexed` topics.
-- **No `solc` required**: `zork-backend-evm` emits deployable `.bin` directly in pure Rust, plus auditable strict `.yul` and `.abi.json`.
+- **No `solc` required**: `zork-backend-evm` runs pre-emit `validate_evm_mir` and emits deployable `.bin` directly in pure Rust, plus auditable strict `.yul`, custom `error` ABI entries, and `.abi.json`.
+- **`payable` & `msg_value`**: Actions are non-payable by default; opt in with `payable action` and read `msg_value` (rejected atomically on Solana under `--target all`).
 
-### Solana Runtime Model (`v0.4.1`)
+### Solana Runtime Model (`v0.4.6`)
 
 - **Dual SBPF v3 backends**:
   - Standalone LLVM IR (`zorkc build --target solana --emit-sbf`) -> `.ll` -> SBPF v3 `.so` (**0 undefined symbols**, direct `murmur3_32` syscalls).
   - Zero-dependency `no_std` Rust SBF crate (`cargo-build-sbf`) -> `.so`.
-- **Sysvars & Returns**: `sol_get_clock_sysvar` (for `timestamp` / `automated`), `sol_set_return_data`.
+- **Sysvars, Borsh & Returns**: `sol_get_clock_sysvar` (for `timestamp` / `automated`), `sol_set_return_data`, Anchor/Borsh `String`/`Bytes` (length-prefixed 16-byte KV chunks + `u32 LE` wire format), `Map<_, String>`/`Map<_, Bytes>`, Anchor-style LE integer PDA seeds (up to 32-byte `u256`/`i256`), `Emit` logs via `sol_log`, and Anchor IDL `events`/`errors`/`isSigner`.
 - **Native CPI (`sol_invoke_signed_c`)**:
   - Custom program-to-program CPI (e.g. `CpiDao -> VotingToken`).
-  - Built-in System Program & SPL Token CPI helpers: `system_create_account`, `spl_initialize_mint`, PDA-signed `spl_mint_to`, `spl_transfer`, `spl_burn`, and `require_owner`.
+  - Built-in System Program & SPL Token CPI helpers (`std/solana.zork`): `system_create_account`, `spl_initialize_mint`, PDA-signed `spl_mint_to`, `spl_transfer`, `spl_burn`, and `require_owner`.
   - Runtime guards: `num_accounts > 0` before PDA read, `num_accounts >= 3` on CPI (`Custom(1)`), `executable != 0` & owner check (`Custom(8)`), PDA mismatch (`Custom(19)`).
 
 ---
@@ -118,8 +119,8 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 | **Logical NOT** | `!cond` | `!cond` | `not cond` (`!` raises `E0003`; `!=` is allowed) |
 | **Logical AND / OR** | `&&` / `||` | `&&` / `||` | `and` / `or` |
 | **Booleans** | `true`, `false` | `true`, `false` | `true`, `false` |
-| **Integers** | `1_000_000`, `0xFF` | `1_000_000`, `0xFF` | `1_000_000`, `0xFF` (`_` separators allowed) |
-| **Decimals** | Not native | `f64` (avoid on-chain) | `1.5`, `0.001` (parsed as `Decimal`) |
+| **Integers** | `1_000_000`, `0xFF` | `1_000_000`, `0xFF` | `1_000_000`, `0xFF`, typed suffixes `1u8`, `42u64`, `0xffu8`, `-5i32` (`E0221` range-checked) |
+| **Decimals** | Not native | `f64` (avoid on-chain) | `1.5`, `0.001` (bare decimal literals rejected with `E0222`; use scaled integers with `Amount<T, decimals: N>`) |
 | **Strings** | `"..."` | `"..."` | `"..."` (UTF-8; escapes `\n`, `\r`, `\t`, `\0`, `\"`, `\\`; unclosed raises `E0004`) |
 | **Dict literal** | N/A | N/A | `{ addr: 100, other: 200 }` (uses `{}` only for Dict literals) |
 | **Decorators** | N/A | `#[attr(...)]` | `@evm(slot: 0)` (accepted and skipped at contract/init/action/interface scope) |
@@ -263,7 +264,7 @@ action charge(sub: mut Subscription, from_vault: mut TokenBalance, to_vault: mut
     transfer sub.amount from from_vault to to_vault
 ```
 
-- **EVM**: Emits timestamp guard + auto-generates Chainlink-compatible `checkUpkeep(bytes)` and `performUpkeep(bytes)`.
+- **EVM**: Emits timestamp guard + auto-generates Chainlink-compatible `checkUpkeep(bytes checkData)` and `performUpkeep(bytes)` with `checkData` forwarding.
 - **Solana**: Sets `"automated": true` in `.idl.json` and emits `sol_get_clock_sysvar` timestamp guard.
 
 ---
@@ -400,7 +401,7 @@ contract SafeVault
 
 Putting `pool.total_deposited = next_total` *after* `transfer` is a compile-time **`E0202`** error — the exact bug behind classic Solidity reentrancy exploits.
 
-### Pattern C: Solana PDA Validation + Custom CPI + SPL Token CPI (`v0.4.1`)
+### Pattern C: Solana PDA Validation + Custom CPI + SPL Token CPI (`v0.4.6`)
 
 Verified patterns from [`examples/solana_cpi/`](examples/solana_cpi/README.md):
 
@@ -460,6 +461,7 @@ Built-in System Program & SPL Token CPI helpers (`SplBridge`):
 | `E0207` | Checker | Division or modulo by zero literal (`0` or `0x0`) | Guard divisor with `requires b > 0` |
 | `E0208` | Checker | Self-transfer / double-spend hazard (`transfer amt from x to x`) | Ensure distinct source and destination |
 | `E0209` | Checker | `mint`, `burn`, or `destroy` under `by anyone` | Restrict `by` to an authority |
+| `E0210` | Checker (warning, opt-in) | Unguarded zero-amount transfer (`--warn-zero-transfer`) | Add `requires amount > 0` or leave silent for EIP-20 |
 | `E0211` | Checker | `Dict` / `Map` without exactly 2 type args `<K, V>` | Supply both key and value types |
 | `E0212` | Checker | Dictionary key type mismatch in literal | Match declared key type |
 | `E0213` | Checker | Dictionary value type mismatch in literal | Match declared value type |
@@ -470,9 +472,13 @@ Built-in System Program & SPL Token CPI helpers (`SplBridge`):
 | `E0218` | Checker | Undeclared event or wrong argument count in `emits` | Match declared `event` name and arity |
 | `E0219` | Checker | `implements` mismatch (undeclared interface, missing method, arity, or return type mismatch) | Implement every required method with matching signature |
 | `E0220` | Checker | Multiple parameters of the same `singleton entity` in one function | Pass each singleton at most once |
+| `E0221` | Checker | Out-of-range or negative-unsigned typed integer literal (`300u8`, `-1u8`, `128i8`) | Stay within suffix bit-width bounds |
+| `E0222` | Checker | Bare decimal literal not supported | Use scaled integer units with `Amount<T, decimals: N>` |
 | `E0309` | Checker | Event has more than 3 `indexed` parameters | Keep `indexed` count `<= 3` (EVM `LOG4` limit) |
+| `W0201` | Checker (warning) | `upgradeable by` is metadata only | Proxy upgrade codegen not yet emitted |
+| `W0202` | Checker (warning) | `@attr(...)` decorator is metadata only | Recorded in AST, not applied by backends |
 
-### Solana Runtime Custom Error Codes (`v0.4.1`)
+### Solana Runtime Custom Error Codes (`v0.4.6`)
 
 | Code | Meaning |
 |---|---|
@@ -487,6 +493,8 @@ Built-in System Program & SPL Token CPI helpers (`SplBridge`):
 | Import | Contract | Provides |
 |---|---|---|
 | `std::token` | `StdToken` | `TokenBalance`, `Supply`, `mint`, `transfer` |
+| `std::erc20` | `StdErc20` | MetaMask-ready EIP-20 (`singleton entity`, `indexed` events, holder `burn`) |
+| `std::solana` | `StdSolana` | Typed wrappers for Solana CPI intrinsics (`system_create_account`, `spl_*`, `require_owner`) |
 | `std::access` | `StdAccess` | `AccessControl`, two-step `propose_owner` / `accept_owner`, `pause` |
 | `std::dao` | `StdDao` | `Config`, `Proposal`, `vote`, CEI-safe `execute_proposal` |
 | `std::autopay` | `StdAutoPay` | `Subscription` with `automated every ... when ...` `charge` |
@@ -501,12 +509,13 @@ Built-in System Program & SPL Token CPI helpers (`SplBridge`):
 
 | Task | Foundry / Solidity | Anchor / Solana | **Zork (`zorkc`)** |
 |---|---|---|---|
-| **Type & safety check** | `forge build` | `anchor check` | `zorkc check contract.zork` |
+| **Scaffold project** | `forge init` | `anchor init` | `zorkc init my-project` |
+| **Type & safety check** | `forge build` | `anchor check` | `zorkc check [--warn-zero-transfer] contract.zork` |
 | **Formal SMT proof** | External (Certora/Halmos) | External (Kani) | `zorkc verify contract.zork` |
 | **Build for EVM** | `solc` / `forge build` | *(N/A)* | `zorkc build contract.zork --target evm --evm-version cancun -o out` |
 | **Build for Solana `.ll` + `.so`** | *(N/A)* | `anchor build` | `zorkc build contract.zork --target solana --emit-sbf -o out` |
 | **Build for BOTH chains** | *(N/A)* | *(N/A)* | `zorkc build contract.zork --target all -o out` |
-| **Format source** | `forge fmt` | `cargo fmt` | `zorkc fmt contract.zork` |
+| **Check / Verify / Build** | `forge build` | `anchor build` | `zorkc check` / `verify` / `build` |
 | **EVM versions** | `--evm-version shanghai\|cancun\|osaka` | *(N/A)* | `--evm-version shanghai\|cancun\|osaka` |
 
 Outputs in `-o out`:

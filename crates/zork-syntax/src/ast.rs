@@ -29,6 +29,7 @@ pub struct Contract {
     pub version: Option<u64>,
     pub upgradeable: Option<Expr>,
     pub implements: Vec<String>,
+    pub attributes: Vec<String>,
     pub items: Vec<ContractItem>,
     pub span: Span,
 }

@@ -46,6 +46,38 @@ pub fn check_zero_transfer_warnings(program: &Program) -> Vec<Diagnostic> {
     diags
 }
 
+/// Emits `Severity::Warning` diagnostics for metadata-only constructs
+/// (`upgradeable by` -> `W0201`, `@attr(...)` -> `W0202`) that are parsed and
+/// preserved as metadata without backend codegen. Never fails compilation.
+pub fn check_metadata_warnings(program: &Program) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for contract in &program.contracts {
+        if contract.upgradeable.is_some() {
+            diags.push(Diagnostic {
+                severity: Severity::Warning,
+                code: "W0201",
+                message: format!(
+                    "'upgradeable by' on contract '{}' is recorded as metadata only; proxy upgrade codegen is not yet emitted",
+                    contract.name
+                ),
+                span: contract.span,
+            });
+        }
+        for attr in &contract.attributes {
+            diags.push(Diagnostic {
+                severity: Severity::Warning,
+                code: "W0202",
+                message: format!(
+                    "decorator '{}' on contract '{}' is recorded as metadata only and is not applied by backends",
+                    attr, contract.name
+                ),
+                span: contract.span,
+            });
+        }
+    }
+    diags
+}
+
 pub fn check_contract(contract: &Contract) -> Result<ZirModule, Vec<Diagnostic>> {
     check_contract_with_meta(contract).map(|(m, _)| m)
 }
@@ -86,6 +118,7 @@ fn check_contract_inner(
 
     // Validate typed integer literal bounds across the contract (E0221)
     check_contract_int_literal_ranges(contract, &mut diags);
+    check_contract_old_usage(contract, &mut diags);
 
     // Duplicate declaration checks per namespace
     let mut seen_types: HashSet<String> = HashSet::new();
@@ -2107,6 +2140,167 @@ pub fn merge_imported_contracts(target: &mut Contract, imported: &[Contract]) {
 
 /// Validates that every typed integer literal (`u8`..`u256`, `i8`..`i256`) fits within
 /// its declared bit width and signedness (emitting `E0221` on overflow or negative unsigned).
+fn check_contract_old_usage(contract: &Contract, diags: &mut Vec<Diagnostic>) {
+    for item in &contract.items {
+        match item {
+            ContractItem::Const(c) => check_no_old_expr(&c.value, diags),
+            ContractItem::Role(r) => check_no_old_expr(&r.target, diags),
+            ContractItem::Enum(_) | ContractItem::Event(_) | ContractItem::Error(_) => {}
+            ContractItem::Entity(e) => {
+                for seed in &e.seeds {
+                    check_no_old_expr(seed, diags);
+                }
+                for f in &e.fields {
+                    if let Some(def) = &f.default {
+                        check_no_old_expr(def, diags);
+                    }
+                }
+            }
+            ContractItem::Resource(r) => {
+                for f in &r.fields {
+                    if let Some(def) = &f.default {
+                        check_no_old_expr(def, diags);
+                    }
+                }
+            }
+            ContractItem::Struct(s) => {
+                for f in &s.fields {
+                    if let Some(def) = &f.default {
+                        check_no_old_expr(def, diags);
+                    }
+                }
+            }
+            ContractItem::Invariant(inv) => check_no_old_expr(&inv.condition, diags),
+            ContractItem::Init(init) => {
+                for req in &init.requires {
+                    check_no_old_expr(&req.condition, diags);
+                    if let Some(err) = &req.error {
+                        check_no_old_expr(err, diags);
+                    }
+                }
+                check_no_old_stmts(&init.body, diags);
+            }
+            ContractItem::Action(a) => {
+                if let Some(AuthClause::Expr(e)) = &a.by {
+                    check_no_old_expr(e, diags);
+                }
+                if let Some(auto) = &a.automated {
+                    check_no_old_expr(&auto.interval, diags);
+                    if let Some(cond) = &auto.condition {
+                        check_no_old_expr(cond, diags);
+                    }
+                }
+                for req in &a.requires {
+                    check_no_old_expr(&req.condition, diags);
+                    if let Some(err) = &req.error {
+                        check_no_old_expr(err, diags);
+                    }
+                }
+                check_no_old_stmts(&a.body, diags);
+                // Note: a.ensures is the ONLY place where old(...) is valid.
+                for em in &a.emits {
+                    for arg in &em.args {
+                        check_no_old_expr(arg, diags);
+                    }
+                }
+            }
+            ContractItem::View(v) => check_no_old_stmts(&v.body, diags),
+            ContractItem::Helper(h) => check_no_old_stmts(&h.body, diags),
+        }
+    }
+}
+
+fn check_no_old_stmts(stmts: &[Stmt], diags: &mut Vec<Diagnostic>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let { value, .. } => check_no_old_expr(value, diags),
+            Stmt::Assign { target, value, .. } => {
+                check_no_old_expr(target, diags);
+                check_no_old_expr(value, diags);
+            }
+            Stmt::If { cond, then_body, else_body, .. } => {
+                check_no_old_expr(cond, diags);
+                check_no_old_stmts(then_body, diags);
+                check_no_old_stmts(else_body, diags);
+            }
+            Stmt::For { iter, body, .. } => {
+                check_no_old_expr(iter, diags);
+                check_no_old_stmts(body, diags);
+            }
+            Stmt::Transfer { amount, from, to, .. } => {
+                check_no_old_expr(amount, diags);
+                check_no_old_expr(from, diags);
+                check_no_old_expr(to, diags);
+            }
+            Stmt::Mint { amount, to, .. } => {
+                check_no_old_expr(amount, diags);
+                check_no_old_expr(to, diags);
+            }
+            Stmt::Burn { amount, from, .. } => {
+                check_no_old_expr(amount, diags);
+                check_no_old_expr(from, diags);
+            }
+            Stmt::Create { fields, .. } => {
+                for (_, val) in fields {
+                    check_no_old_expr(val, diags);
+                }
+            }
+            Stmt::Destroy { target, .. } => check_no_old_expr(target, diags),
+            Stmt::Call { args, .. } => {
+                for arg in args {
+                    check_no_old_expr(arg, diags);
+                }
+            }
+            Stmt::Fail { reason, .. } => check_no_old_expr(reason, diags),
+            Stmt::Return { value: Some(v), .. } => check_no_old_expr(v, diags),
+            Stmt::Return { value: None, .. } => {}
+            Stmt::Expr { expr, .. } => check_no_old_expr(expr, diags),
+        }
+    }
+}
+
+fn check_no_old_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
+    match expr {
+        Expr::Old(inner, span) => {
+            diags.push(Diagnostic {
+                severity: Severity::Error,
+                code: "E0205",
+                message: "'old(...)' is only allowed inside 'ensures' clauses".to_string(),
+                span: *span,
+            });
+            check_no_old_expr(inner, diags);
+        }
+        Expr::Not(inner, _) | Expr::FieldAccess { base: inner, .. } => check_no_old_expr(inner, diags),
+        Expr::Binary { left, right, .. } => {
+            check_no_old_expr(left, diags);
+            check_no_old_expr(right, diags);
+        }
+        Expr::Index { base, index, .. } => {
+            check_no_old_expr(base, diags);
+            check_no_old_expr(index, diags);
+        }
+        Expr::Call { args, .. } => {
+            for arg in args {
+                check_no_old_expr(arg, diags);
+            }
+        }
+        Expr::DictLiteral { entries, .. } => {
+            for (k, v) in entries {
+                check_no_old_expr(k, diags);
+                check_no_old_expr(v, diags);
+            }
+        }
+        Expr::Ident(..)
+        | Expr::Caller(_)
+        | Expr::Owner(_)
+        | Expr::Bool(..)
+        | Expr::Int(..)
+        | Expr::Decimal(..)
+        | Expr::Hex(..)
+        | Expr::Str(..) => {}
+    }
+}
+
 fn check_contract_int_literal_ranges(contract: &Contract, diags: &mut Vec<Diagnostic>) {
     for item in &contract.items {
         match item {
@@ -2265,7 +2459,17 @@ fn check_expr_int_literal_ranges(expr: &Expr, diags: &mut Vec<Diagnostic>) {
                 check_expr_int_literal_ranges(v, diags);
             }
         }
-        Expr::Ident(..) | Expr::Caller(_) | Expr::Owner(_) | Expr::Decimal(..) | Expr::Str(..) | Expr::Bool(..) => {}
+        Expr::Decimal(v, span) => {
+            diags.push(Diagnostic {
+                severity: Severity::Error,
+                code: "E0222",
+                message: format!(
+                    "decimal literal '{v}' is not supported; use scaled integer units with Amount<T, decimals: N>"
+                ),
+                span: *span,
+            });
+        }
+        Expr::Ident(..) | Expr::Caller(_) | Expr::Owner(_) | Expr::Str(..) | Expr::Bool(..) => {}
     }
 }
 

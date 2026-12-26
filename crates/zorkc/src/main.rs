@@ -729,6 +729,9 @@ fn main() {
             process::exit(1);
         }
     };
+    for w in zork_checker::check_metadata_warnings(&program) {
+        eprintln!("warning [{}]: {} (bytes {}..{})", w.code, w.message, w.span.start, w.span.end);
+    }
     if warn_zero_transfer {
         for w in zork_checker::check_zero_transfer_warnings(&program) {
             eprintln!("warning [{}]: {} (bytes {}..{})", w.code, w.message, w.span.start, w.span.end);
@@ -780,8 +783,16 @@ fn main() {
                 .iter()
                 .map(zork_checker::lower_mir::lower_contract_to_mir)
                 .collect();
-            // Pre-validate every contract for Solana before creating output dir or writing any
-            // artifact so `--target all` fails atomically without leaving partial EVM files.
+            // Pre-validate every contract for target backends before creating output dir or
+            // writing any artifact so `--target all` fails atomically without partial files.
+            if target == "evm" || target == "all" {
+                for mir in &mirs {
+                    if let Err(e) = zork_backend_evm::validate_evm_mir(mir) {
+                        eprintln!("error: {e}");
+                        process::exit(1);
+                    }
+                }
+            }
             if target == "solana" || target == "all" {
                 for mir in &mirs {
                     if let Err(e) = zork_backend_solana::validate_solana_mir(mir) {

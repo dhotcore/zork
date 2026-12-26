@@ -35,10 +35,18 @@ impl MirEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirError {
+    pub name: String,
+    pub message: Option<String>,
+    pub params: Vec<(String, MirType)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirModule {
     pub name: String,
     pub version: u64,
     pub events: Vec<MirEvent>,
+    pub errors: Vec<MirError>,
     pub singleton_records: BTreeSet<String>,
     pub record_seeds: BTreeMap<String, Vec<MirValue>>,
     pub init: Option<MirFunction>,
@@ -52,6 +60,7 @@ pub struct MirFunction {
     pub is_payable: bool,
     pub automated: bool,
     pub automated_interval: Option<MirValue>,
+    pub automated_when: Option<MirValue>,
     pub auth_check: Option<MirValue>,
     pub params: Vec<(String, MirType, bool)>,
     pub ret_ty: MirType,

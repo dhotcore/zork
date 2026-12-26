@@ -7,6 +7,7 @@ fn emits_solana_sbf_llvm_ir_and_idl_from_mir() {
         name: "ProductionDao".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -16,6 +17,7 @@ fn emits_solana_sbf_llvm_ir_and_idl_from_mir() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Field {
                 base: "config".into(),
                 field: "governance".into(),
@@ -50,6 +52,7 @@ fn emits_map_type_in_solana_idl() {
         name: "DictStore".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -59,6 +62,7 @@ fn emits_map_type_in_solana_idl() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Caller),
             params: vec![(
                 "balances".into(),
@@ -86,6 +90,7 @@ fn emits_sbf_rust_crate_with_init_defaults_dict_and_per_id_keys() {
         name: "DictLedger".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: Some(MirFunction {
@@ -94,6 +99,7 @@ fn emits_sbf_rust_crate_with_init_defaults_dict_and_per_id_keys() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![("cfg".into(), MirType::Record("Config".into()), true)],
             ret_ty: MirType::Unit,
@@ -127,6 +133,7 @@ fn emits_sbf_rust_crate_with_init_defaults_dict_and_per_id_keys() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Caller),
             params: vec![
                 ("cfg".into(), MirType::Record("Config".into()), true),
@@ -181,6 +188,7 @@ fn enforces_owner_and_field_auth_checks_after_binding_params() {
         name: "AuthVault".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -191,6 +199,7 @@ fn enforces_owner_and_field_auth_checks_after_binding_params() {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Owner),
                 params: vec![("cfg".into(), MirType::Record("Config".into()), true)],
                 ret_ty: MirType::Unit,
@@ -206,6 +215,7 @@ fn enforces_owner_and_field_auth_checks_after_binding_params() {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Field {
                     base: "cfg".into(),
                     field: "guardian".into(),
@@ -236,6 +246,7 @@ fn resource_mint_burn_transfer_share_record_amount_key() {
         name: "TreasuryVault".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -246,6 +257,7 @@ fn resource_mint_burn_transfer_share_record_amount_key() {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Owner),
                 params: vec![
                     ("treasury".into(), MirType::Record("Vault".into()), true),
@@ -267,6 +279,7 @@ fn resource_mint_burn_transfer_share_record_amount_key() {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Owner),
                 params: vec![
                     ("src".into(), MirType::Record("Vault".into()), true),
@@ -332,6 +345,7 @@ fn preserves_u128_values_and_lowers_llvm_ir_bodies() {
         name: "BigLedger".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: Some(MirFunction {
@@ -340,6 +354,7 @@ fn preserves_u128_values_and_lowers_llvm_ir_bodies() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![("cfg".into(), MirType::Record("Config".into()), true)],
             ret_ty: MirType::Unit,
@@ -361,6 +376,7 @@ fn preserves_u128_values_and_lowers_llvm_ir_bodies() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Owner),
             params: vec![("vault".into(), MirType::Record("Vault".into()), true)],
             ret_ty: MirType::Unit,
@@ -403,6 +419,7 @@ fn llvm_ir_combines_record_id_and_dict_index_keys() {
         name: "KeyIso".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -412,6 +429,7 @@ fn llvm_ir_combines_record_id_and_dict_index_keys() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Bool(true)),
             params: vec![
                 ("src".into(), MirType::Record("Vault".into()), true),
@@ -494,6 +512,7 @@ fn llvm_ir_lowers_view_return_data_and_multiblock_cfg() {
         name: "ViewCfg".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -504,6 +523,7 @@ fn llvm_ir_lowers_view_return_data_and_multiblock_cfg() {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![("cfg".into(), MirType::Record("Config".into()), false)],
                 ret_ty: MirType::Uint(128),
@@ -522,6 +542,7 @@ fn llvm_ir_lowers_view_return_data_and_multiblock_cfg() {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![("flag".into(), MirType::Bool, false)],
                 ret_ty: MirType::Unit,
@@ -601,6 +622,7 @@ fn build_full_parity_mir() -> MirModule {
         name: "FullParity".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: Some(MirFunction {
@@ -609,6 +631,7 @@ fn build_full_parity_mir() -> MirModule {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![
                 ("cfg".into(), MirType::Record("Config".into()), true),
@@ -652,6 +675,7 @@ fn build_full_parity_mir() -> MirModule {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Owner),
                 params: vec![("cfg".into(), MirType::Record("Config".into()), true)],
                 ret_ty: MirType::Unit,
@@ -671,6 +695,7 @@ fn build_full_parity_mir() -> MirModule {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Field {
                     base: "cfg".into(),
                     field: "guardian".into(),
@@ -690,6 +715,7 @@ fn build_full_parity_mir() -> MirModule {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Caller),
                 params: vec![
                     ("cfg".into(), MirType::Record("Config".into()), true),
@@ -757,6 +783,7 @@ fn build_full_parity_mir() -> MirModule {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Caller),
                 params: vec![
                     ("vault".into(), MirType::Record("SmallVault".into()), true),
@@ -782,6 +809,7 @@ fn build_full_parity_mir() -> MirModule {
             is_payable: false,
                 automated: true,
                 automated_interval: Some(MirValue::Int("60".into())),
+                automated_when: None,
                 auth_check: Some(MirValue::Bool(true)),
                 params: vec![("sub".into(), MirType::Record("Sub".into()), true)],
                 ret_ty: MirType::Uint(128),
@@ -804,6 +832,7 @@ fn build_full_parity_mir() -> MirModule {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Caller),
                 params: vec![("t".into(), MirType::Record("Ticket".into()), true)],
                 ret_ty: MirType::Unit,
@@ -822,6 +851,7 @@ fn build_full_parity_mir() -> MirModule {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![("t".into(), MirType::Record("Ticket".into()), false)],
                 ret_ty: MirType::Uint(128),
@@ -841,6 +871,7 @@ fn build_full_parity_mir() -> MirModule {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![("cfg".into(), MirType::Record("Config".into()), false)],
                 ret_ty: MirType::Uint(128),
@@ -1409,6 +1440,7 @@ fn rust_and_llvm_enforce_min_accounts_parity() {
         name: "MultiAcctParity".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: Some(MirFunction {
@@ -1417,6 +1449,7 @@ fn rust_and_llvm_enforce_min_accounts_parity() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![
                 ("cfg".into(), MirType::Record("Config".into()), true),
@@ -1436,6 +1469,7 @@ fn rust_and_llvm_enforce_min_accounts_parity() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Caller),
             params: vec![
                 ("cfg".into(), MirType::Record("Config".into()), true),
@@ -1474,6 +1508,7 @@ fn cpi_pda_pubkey_and_spl_helpers_emit_cleanly_in_rust_llvm_and_idl() {
         name: "CpiDao".to_string(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds,
         init: Some(MirFunction {
@@ -1482,6 +1517,7 @@ fn cpi_pda_pubkey_and_spl_helpers_emit_cleanly_in_rust_llvm_and_idl() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![("state".to_string(), MirType::Record("DaoState".to_string()), true)],
             ret_ty: MirType::Unit,
@@ -1498,6 +1534,7 @@ fn cpi_pda_pubkey_and_spl_helpers_emit_cleanly_in_rust_llvm_and_idl() {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Owner),
                 params: vec![
                     ("state".to_string(), MirType::Record("DaoState".to_string()), true),
@@ -1524,6 +1561,7 @@ fn cpi_pda_pubkey_and_spl_helpers_emit_cleanly_in_rust_llvm_and_idl() {
             is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Owner),
                 params: vec![
                     ("state".to_string(), MirType::Record("DaoState".to_string()), true),
@@ -1629,6 +1667,7 @@ fn emits_multi_pda_and_dynamic_seed_validation_in_rs_and_ll() {
         name: "MultiPda".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds,
         init: None,
@@ -1638,6 +1677,7 @@ fn emits_multi_pda_and_dynamic_seed_validation_in_rs_and_ll() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Bool(true)),
             params: vec![
                 ("cfg".into(), MirType::Record("GlobalCfg".into()), false),
@@ -1705,6 +1745,7 @@ fn wave1_parity_pubkey_tag_self_transfer_cpi_bounds_and_create() {
         name: "Wave1Parity".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -1714,6 +1755,7 @@ fn wave1_parity_pubkey_tag_self_transfer_cpi_bounds_and_create() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Caller),
             params: vec![
                 ("a".into(), MirType::Record("Vault".into()), true),
@@ -1793,6 +1835,7 @@ fn crit3_solana_rejects_overflowing_u128_literal() {
         name: "OvLit".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -1802,6 +1845,7 @@ fn crit3_solana_rejects_overflowing_u128_literal() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![],
             ret_ty: MirType::Uint(128),
@@ -1824,6 +1868,7 @@ fn med3_idl_from_mir_and_zir_share_aligned_schema() {
         name: "Idl\"Check".into(),
         version: 2,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -1833,6 +1878,7 @@ fn med3_idl_from_mir_and_zir_share_aligned_schema() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![
                 ("vault".into(), MirType::Record("Vault".into()), true),
@@ -1901,6 +1947,7 @@ fn med7_solana_entrypoints_enforce_max_accounts_16() {
         name: "MaxAccts".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -1910,6 +1957,7 @@ fn med7_solana_entrypoints_enforce_max_accounts_16() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![],
             ret_ty: MirType::Unit,
@@ -1945,6 +1993,7 @@ fn med8_solana_spl_helpers_check_writable_and_owner_before_cpi() {
         name: "SplChecks".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: None,
@@ -1954,6 +2003,7 @@ fn med8_solana_spl_helpers_check_writable_and_owner_before_cpi() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![("amt".into(), MirType::Uint(64), false)],
             ret_ty: MirType::Unit,
@@ -1990,6 +2040,7 @@ fn crit2_solana_owner_uses_full_32_byte_pubkey_storage_and_eq() {
         name: "OwnerPk32".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: Some(MirFunction {
@@ -1998,6 +2049,7 @@ fn crit2_solana_owner_uses_full_32_byte_pubkey_storage_and_eq() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Caller),
             params: vec![("s".into(), MirType::Record("State".into()), true)],
             ret_ty: MirType::Unit,
@@ -2013,6 +2065,7 @@ fn crit2_solana_owner_uses_full_32_byte_pubkey_storage_and_eq() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Owner),
             params: vec![("s".into(), MirType::Record("State".into()), true)],
             ret_ty: MirType::Unit,
@@ -2062,6 +2115,7 @@ fn crit4_solana_typed_pda_seed_bytes_and_idl_role() {
         name: "TypedPda".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds,
         init: None,
@@ -2071,6 +2125,7 @@ fn crit4_solana_typed_pda_seed_bytes_and_idl_role() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: Some(MirValue::Bool(true)),
             params: vec![
                 ("plain".into(), MirType::Record("Plain".into()), false),
@@ -2123,6 +2178,7 @@ fn crit4_literal_int_seed_widths_and_crit2_address_wire_abi() {
         name: "LitSeedAbi".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds,
         init: Some(MirFunction {
@@ -2131,6 +2187,7 @@ fn crit4_literal_int_seed_widths_and_crit2_address_wire_abi() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![
                 ("vault".into(), MirType::Record("LitVault".into()), true),
@@ -2185,6 +2242,7 @@ fn assign_zero_to_address_local_zeroes_pk_and_map_key_type_inferred() {
         name: "AddrZeroAndMap".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: Some(MirFunction {
@@ -2193,6 +2251,7 @@ fn assign_zero_to_address_local_zeroes_pk_and_map_key_type_inferred() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![
                 ("reg".into(), MirType::Record("Registry".into()), true),
@@ -2227,6 +2286,7 @@ fn assign_zero_to_address_local_zeroes_pk_and_map_key_type_inferred() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![
                 ("reg".into(), MirType::Record("Registry".into()), true),
@@ -2277,6 +2337,7 @@ fn typed_integer_suffixes_end_to_end_solana_seeds_and_expressions() {
         name: "SuffixSolana".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds,
         init: Some(MirFunction {
@@ -2285,6 +2346,7 @@ fn typed_integer_suffixes_end_to_end_solana_seeds_and_expressions() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![("v".into(), MirType::Record("SuffixedVault".into()), true)],
             ret_ty: MirType::Unit,
@@ -2313,6 +2375,7 @@ fn typed_integer_suffixes_end_to_end_solana_seeds_and_expressions() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![],
             ret_ty: MirType::Uint(8),
@@ -2361,6 +2424,7 @@ fn solana_u256_i256_pda_seeds_beyond_u128_max_serialize_32_bytes_le() {
         name: "WideSeedProg".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds,
         init: Some(MirFunction {
@@ -2369,6 +2433,7 @@ fn solana_u256_i256_pda_seeds_beyond_u128_max_serialize_32_bytes_le() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![("w".into(), MirType::Record("WideSeed".into()), true)],
             ret_ty: MirType::Unit,
@@ -2404,6 +2469,7 @@ fn module_type_info_infers_map_string_and_map_bytes_for_borsh_kv() {
         name: "MapDynBorsh".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: Some(MirFunction {
@@ -2412,6 +2478,7 @@ fn module_type_info_infers_map_string_and_map_bytes_for_borsh_kv() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![("s".into(), MirType::Record("Store".into()), true)],
             ret_ty: MirType::Unit,
@@ -2437,6 +2504,7 @@ fn module_type_info_infers_map_string_and_map_bytes_for_borsh_kv() {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![
                     ("s".into(), MirType::Record("Store".into()), true),
@@ -2465,6 +2533,7 @@ fn module_type_info_infers_map_string_and_map_bytes_for_borsh_kv() {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![
                     ("s".into(), MirType::Record("Store".into()), false),
@@ -2489,6 +2558,7 @@ fn module_type_info_infers_map_string_and_map_bytes_for_borsh_kv() {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![
                     ("s".into(), MirType::Record("Store".into()), true),
@@ -2517,6 +2587,7 @@ fn module_type_info_infers_map_string_and_map_bytes_for_borsh_kv() {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![
                     ("s".into(), MirType::Record("Store".into()), false),
@@ -2555,6 +2626,7 @@ fn module_type_info_infers_map_address_through_intermediate_and_chained_locals()
         name: "IndirectMapAddr".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         singleton_records: Default::default(),
         record_seeds: Default::default(),
         init: Some(MirFunction {
@@ -2563,6 +2635,7 @@ fn module_type_info_infers_map_address_through_intermediate_and_chained_locals()
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![
                 ("reg".into(), MirType::Record("Registry".into()), true),
@@ -2612,6 +2685,7 @@ fn module_type_info_infers_map_address_through_intermediate_and_chained_locals()
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![
                     ("reg".into(), MirType::Record("Registry".into()), true),
@@ -2640,6 +2714,7 @@ fn module_type_info_infers_map_address_through_intermediate_and_chained_locals()
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![
                     ("reg".into(), MirType::Record("Registry".into()), true),
@@ -2674,6 +2749,7 @@ fn module_type_info_infers_map_address_through_intermediate_and_chained_locals()
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![
                     ("reg".into(), MirType::Record("Registry".into()), true),
@@ -2751,6 +2827,7 @@ fn module_type_info_long_chain_and_end_to_end_zork_indirect_map_address() {
         name: "DeepChain".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         record_seeds: std::collections::BTreeMap::new(),
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
@@ -2760,6 +2837,7 @@ fn module_type_info_long_chain_and_end_to_end_zork_indirect_map_address() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![
                 ("reg".into(), MirType::Record("Registry".into()), true),
@@ -2796,6 +2874,7 @@ fn rejects_payable_action_and_unshadowed_msg_value_on_solana() {
         name: "PayableVault".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         record_seeds: std::collections::BTreeMap::new(),
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
@@ -2805,6 +2884,7 @@ fn rejects_payable_action_and_unshadowed_msg_value_on_solana() {
             is_payable: true,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![],
             ret_ty: MirType::Unit,
@@ -2828,6 +2908,7 @@ fn rejects_payable_action_and_unshadowed_msg_value_on_solana() {
         name: "BranchMsgValue".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         record_seeds: std::collections::BTreeMap::new(),
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
@@ -2837,6 +2918,7 @@ fn rejects_payable_action_and_unshadowed_msg_value_on_solana() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![("flag".into(), MirType::Bool, false)],
             ret_ty: MirType::Uint(128),
@@ -2875,6 +2957,7 @@ fn rejects_payable_action_and_unshadowed_msg_value_on_solana() {
         name: "ShadowedParam".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         record_seeds: std::collections::BTreeMap::new(),
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
@@ -2884,6 +2967,7 @@ fn rejects_payable_action_and_unshadowed_msg_value_on_solana() {
             is_payable: false,
             automated: false,
             automated_interval: None,
+            automated_when: None,
             auth_check: None,
             params: vec![("msg_value".into(), MirType::Uint(64), false)],
             ret_ty: MirType::Uint(64),
@@ -2909,6 +2993,7 @@ fn pda_seed_rejects_out_of_range_u8_literal() {
         name: "BadSeedU8".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         record_seeds,
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
@@ -2926,6 +3011,7 @@ fn pda_seed_rejects_negative_unsigned_literal() {
         name: "BadSeedNegU8".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         record_seeds,
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
@@ -2943,6 +3029,7 @@ fn pda_seed_rejects_out_of_range_i8_literal() {
         name: "BadSeedI8".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         record_seeds,
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
@@ -2957,6 +3044,7 @@ fn borsh_string_bytes_full_parity_rs_and_ll() {
         name: "BorshStrings".into(),
         version: 1,
         events: vec![],
+        errors: vec![],
         record_seeds: std::collections::BTreeMap::new(),
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
@@ -2967,6 +3055,7 @@ fn borsh_string_bytes_full_parity_rs_and_ll() {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Bool(true)),
                 params: vec![("s".into(), MirType::String, false)],
                 ret_ty: MirType::String,
@@ -2991,6 +3080,7 @@ fn borsh_string_bytes_full_parity_rs_and_ll() {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Bool(true)),
                 params: vec![],
                 ret_ty: MirType::String,
@@ -3018,6 +3108,7 @@ fn borsh_string_bytes_full_parity_rs_and_ll() {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![("expected".into(), MirType::String, false)],
                 ret_ty: MirType::Bool,
@@ -3040,6 +3131,7 @@ fn borsh_string_bytes_full_parity_rs_and_ll() {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![],
                 ret_ty: MirType::String,
@@ -3055,6 +3147,7 @@ fn borsh_string_bytes_full_parity_rs_and_ll() {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: Some(MirValue::Bool(true)),
                 params: vec![("b".into(), MirType::Bytes, false)],
                 ret_ty: MirType::Bytes,
@@ -3261,5 +3354,132 @@ fn main() {{
         "Borsh host execution failed:\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&run_out.stdout),
         String::from_utf8_lossy(&run_out.stderr)
+    );
+}
+
+#[test]
+fn validate_solana_mir_rejects_u256_literals_exceeding_u128_without_panic() {
+    let cases = [
+        "340282366920938463463374607431768211456u256", // u128::MAX + 1
+        "0x100000000000000000000000000000000u256",     // hex u128::MAX + 1
+        "-170141183460469231731687303715884105729i256", // i128::MIN - 1
+    ];
+    for lit in cases {
+        let mir = MirModule {
+            name: "BigIntContract".into(),
+            version: 1,
+            events: vec![],
+            errors: vec![],
+            record_seeds: std::collections::BTreeMap::new(),
+            singleton_records: std::collections::BTreeSet::new(),
+            init: None,
+            functions: vec![MirFunction {
+                name: "big".into(),
+                is_action: false,
+                is_payable: false,
+                automated: false,
+                automated_interval: None,
+                automated_when: None,
+                auth_check: None,
+                params: vec![],
+                ret_ty: MirType::Uint(256),
+                blocks: vec![MirBlock {
+                    id: 0,
+                    stmts: vec![],
+                    terminator: MirTerminator::Return(Some(MirValue::Int(lit.into()))),
+                }],
+            }],
+        };
+        let err = zork_backend_solana::validate_solana_mir(&mir)
+            .expect_err(&format!("expected Err for {lit}"));
+        assert!(
+            err.contains("exceeds u128 range") || err.contains("exceeds i128 range"),
+            "unexpected error for {lit}: {err}"
+        );
+        assert!(zork_backend_solana::try_emit_llvm_ir_with_options(&mir, true).is_err());
+        assert!(zork_backend_solana::try_emit_sbf_rust_crate(&mir).is_err());
+    }
+}
+
+#[test]
+fn batch2_emit_logs_args_and_idl_includes_events_custom_errors_and_signer() {
+    let mir = MirModule {
+        name: "Batch2Sol".into(),
+        version: 1,
+        events: vec![MirEvent {
+            name: "Paid".into(),
+            params: vec![
+                ("to".into(), MirType::Address),
+                ("amount".into(), MirType::Uint(64)),
+            ],
+            indexed: vec![true, false],
+        }],
+        errors: vec![
+            zork_ir::mir::MirError {
+                name: "ZeroAmount".into(),
+                message: Some("amount must be positive".into()),
+                params: vec![],
+            },
+            zork_ir::mir::MirError {
+                name: "Unauthorized".into(),
+                message: None,
+                params: vec![("who".into(), MirType::Address)],
+            },
+        ],
+        singleton_records: Default::default(),
+        record_seeds: Default::default(),
+        init: None,
+        functions: vec![MirFunction {
+            name: "pay".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Local("authority".into())),
+            params: vec![
+                ("authority".into(), MirType::Record("Auth".into()), false),
+                ("amount".into(), MirType::Uint(64), false),
+            ],
+            ret_ty: MirType::Unit,
+            blocks: vec![MirBlock {
+                id: 0,
+                stmts: vec![MirStmt::Emit {
+                    event_name: "Paid".into(),
+                    args: vec![
+                        MirValue::Local("authority".into()),
+                        MirValue::Local("amount".into()),
+                    ],
+                }],
+                terminator: MirTerminator::Return(None),
+            }],
+        }],
+    };
+
+    let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
+    assert!(rs.contains("sol_log_bytes(b\"Paid\");"), "rs must log event name");
+    assert!(rs.contains("sol_log_u128("), "rs must log event args");
+
+    let ll = emit_llvm_ir_from_mir(&mir);
+    assert!(ll.contains("define internal void @zork_log_u128("), "ll must define @zork_log_u128");
+    assert!(ll.contains("call void @zork_log_u128("), "ll must call @zork_log_u128 for event args");
+    assert!(!ll.contains("lshr i128 %val, %sh"), "must not use variable i128 shift (would emit __lshrti3)");
+
+    let idl = emit_idl_json_from_mir(&mir);
+    assert!(
+        idl.contains(r#""events":[{"name":"Paid","fields":[{"name":"to","type":"pubkey","index":true},{"name":"amount","type":"u64","index":false}]}]"#),
+        "idl events mismatch: {idl}"
+    );
+    assert!(
+        idl.contains(r#"{"code":100,"name":"ZeroAmount","msg":"amount must be positive","args":[]}"#),
+        "idl custom ZeroAmount missing: {idl}"
+    );
+    assert!(
+        idl.contains(r#"{"code":101,"name":"Unauthorized","msg":"Unauthorized","args":[{"name":"who","type":"pubkey"}]}"#),
+        "idl custom Unauthorized missing: {idl}"
+    );
+    assert!(
+        idl.contains(r#""name":"authority","type":"account<Auth>","role":"account","isMut":false,"writable":false,"isSigner":true,"signer":true"#),
+        "idl signer flag mismatch: {idl}"
     );
 }

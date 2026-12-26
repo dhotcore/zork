@@ -633,25 +633,61 @@ fn const_hash_key_128(s: &str) -> u128 {
     (((hi as u128) << 64) | (lo as u128)) | 1
 }
 
-fn parse_u128_lit(s: &str) -> u128 {
+fn try_parse_u128_lit(s: &str) -> Result<u128, String> {
     let (trimmed, _) = zork_ir::mir::split_int_suffix(s);
     if let Some(neg_hex) = trimmed.strip_prefix("-0x").or_else(|| trimmed.strip_prefix("-0X")) {
         u128::from_str_radix(neg_hex, 16)
             .map(u128::wrapping_neg)
-            .unwrap_or_else(|_| panic!("Solana backend: integer literal '{trimmed}' exceeds u128 range"))
+            .map_err(|_| format!("Solana backend: integer literal '{trimmed}' exceeds u128 range"))
     } else if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
         u128::from_str_radix(hex, 16)
-            .unwrap_or_else(|_| panic!("Solana backend: integer literal '{trimmed}' exceeds u128 range"))
+            .map_err(|_| format!("Solana backend: integer literal '{trimmed}' exceeds u128 range"))
     } else if trimmed.starts_with('-') {
         trimmed
             .parse::<i128>()
             .map(|v| v as u128)
-            .unwrap_or_else(|_| panic!("Solana backend: integer literal '{trimmed}' exceeds i128 range"))
+            .map_err(|_| format!("Solana backend: integer literal '{trimmed}' exceeds i128 range"))
     } else if let Ok(v) = trimmed.parse::<u128>() {
-        v
+        Ok(v)
     } else {
-        panic!("Solana backend: invalid or overflowing integer literal '{trimmed}' (exceeds u128 range)")
+        Err(format!(
+            "Solana backend: invalid or overflowing integer literal '{trimmed}' (exceeds u128 range)"
+        ))
     }
+}
+
+fn parse_u128_lit(s: &str) -> u128 {
+    try_parse_u128_lit(s).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn validate_solana_int_literals_in_val(val: &MirValue, context: &str) -> Result<(), String> {
+    match val {
+        MirValue::Int(s) => {
+            try_parse_u128_lit(s).map_err(|e| format!("{e} (in {context})"))?;
+        }
+        MirValue::Field { .. }
+        | MirValue::Local(_)
+        | MirValue::Bool(_)
+        | MirValue::Str(_)
+        | MirValue::Caller
+        | MirValue::Owner => {}
+        MirValue::Index { base, index } => {
+            validate_solana_int_literals_in_val(base, context)?;
+            validate_solana_int_literals_in_val(index, context)?;
+        }
+        MirValue::MapLiteral(entries) => {
+            for (k, v) in entries {
+                validate_solana_int_literals_in_val(k, context)?;
+                validate_solana_int_literals_in_val(v, context)?;
+            }
+        }
+        MirValue::Not(inner) => validate_solana_int_literals_in_val(inner, context)?,
+        MirValue::Binary { lhs, rhs, .. } => {
+            validate_solana_int_literals_in_val(lhs, context)?;
+            validate_solana_int_literals_in_val(rhs, context)?;
+        }
+    }
+    Ok(())
 }
 
 fn signed_bounds(bits: u16) -> (i128, i128) {
@@ -1724,8 +1760,12 @@ fn emit_rust_stmt(
                 "                {{ let _tk = {tkey}; let _dk = hash_combine_128(0x{dkey:032x}u128, _tk); if kv_get(data, data_len, _dk) != 0 {{ return 12; }} let _rc1 = kv_set(data, data_len, _dk, 1u128); if _rc1 != 0 {{ return _rc1; }} let _rc2 = kv_set(data, data_len, _tk, 0u128); if _rc2 != 0 {{ return _rc2; }} }}\n"
             ));
         }
-        MirStmt::Emit { event_name, .. } => {
+        MirStmt::Emit { event_name, args } => {
             out.push_str(&format!("                sol_log_bytes(b\"{event_name}\");\n"));
+            for arg in args {
+                let arg_expr = emit_rust_value(arg, record_types, locals, ty_info);
+                out.push_str(&format!("                sol_log_u128({arg_expr});\n"));
+            }
         }
         MirStmt::ExternalCall { target, args } => {
             let lower_args: Vec<String> = args
@@ -3179,7 +3219,7 @@ impl LlvmLowerCtx {
                 out.push_str(&format!("  br label %{done_lbl}\n"));
                 out.push_str(&format!("{done_lbl}:\n"));
             }
-            MirStmt::Emit { event_name, .. } => {
+            MirStmt::Emit { event_name, args } => {
                 let (ptr_expr, len_expr, comment) = if let Some((sym, len)) = self.event_globals.get(event_name) {
                     (format!("ptr {sym}"), len.to_string(), String::new())
                 } else {
@@ -3193,6 +3233,10 @@ impl LlvmLowerCtx {
                     out.push_str(&format!(
                         "  call void @sol_log_({ptr_expr}, i64 {len_expr}){comment}\n"
                     ));
+                }
+                for arg in args {
+                    let arg_v = self.lower_val(out, arg);
+                    out.push_str(&format!("  call void @zork_log_u128(i128 {arg_v})\n"));
                 }
             }
             MirStmt::Destroy { target } => {
@@ -3991,6 +4035,60 @@ pub fn validate_solana_mir(mir: &MirModule) -> Result<(), String> {
                 func.name
             ));
         }
+        if let Some(interval) = &func.automated_interval {
+            validate_solana_int_literals_in_val(interval, &func.name)?;
+        }
+        if let Some(auth) = &func.auth_check {
+            validate_solana_int_literals_in_val(auth, &func.name)?;
+        }
+        for bb in &func.blocks {
+            for stmt in &bb.stmts {
+                match stmt {
+                    MirStmt::Require { cond, .. } => {
+                        validate_solana_int_literals_in_val(cond, &func.name)?;
+                    }
+                    MirStmt::Assign { target, value } => {
+                        validate_solana_int_literals_in_val(target, &func.name)?;
+                        validate_solana_int_literals_in_val(value, &func.name)?;
+                    }
+                    MirStmt::CheckedBinOp { lhs, rhs, .. } => {
+                        validate_solana_int_literals_in_val(lhs, &func.name)?;
+                        validate_solana_int_literals_in_val(rhs, &func.name)?;
+                    }
+                    MirStmt::Transfer { amount, from, to } => {
+                        validate_solana_int_literals_in_val(amount, &func.name)?;
+                        validate_solana_int_literals_in_val(from, &func.name)?;
+                        validate_solana_int_literals_in_val(to, &func.name)?;
+                    }
+                    MirStmt::Mint { amount, to } => {
+                        validate_solana_int_literals_in_val(amount, &func.name)?;
+                        validate_solana_int_literals_in_val(to, &func.name)?;
+                    }
+                    MirStmt::Burn { amount, from } => {
+                        validate_solana_int_literals_in_val(amount, &func.name)?;
+                        validate_solana_int_literals_in_val(from, &func.name)?;
+                    }
+                    MirStmt::Destroy { target } => {
+                        validate_solana_int_literals_in_val(target, &func.name)?;
+                    }
+                    MirStmt::ExternalCall { args, .. } | MirStmt::Emit { args, .. } => {
+                        for arg in args {
+                            validate_solana_int_literals_in_val(arg, &func.name)?;
+                        }
+                    }
+                    MirStmt::Create { .. } => {}
+                }
+            }
+            match &bb.terminator {
+                MirTerminator::Return(Some(v)) => {
+                    validate_solana_int_literals_in_val(v, &func.name)?;
+                }
+                MirTerminator::Branch { cond, .. } => {
+                    validate_solana_int_literals_in_val(cond, &func.name)?;
+                }
+                _ => {}
+            }
+        }
     }
     Ok(())
 }
@@ -4034,7 +4132,47 @@ pub fn emit_llvm_ir_with_options(mir: &MirModule, sbf_v3_syscalls: bool) -> Stri
     out.push_str("declare { i128, i1 } @llvm.sadd.with.overflow.i128(i128, i128) nounwind\n");
     out.push_str("declare { i128, i1 } @llvm.ssub.with.overflow.i128(i128, i128) nounwind\n\n");
     out.push_str("@.zork_spl_token_id = private unnamed_addr constant [32 x i8] c\"\\06\\DD\\F6\\E1\\D7\\65\\A1\\93\\D9\\CB\\E1\\46\\CE\\EB\\79\\AC\\1C\\B4\\85\\ED\\5F\\5B\\37\\91\\3A\\8C\\F5\\85\\7E\\FF\\00\\A9\", align 1\n");
-    out.push_str("@.zork_system_id = private unnamed_addr constant [32 x i8] zeroinitializer, align 1\n\n");
+    out.push_str("@.zork_system_id = private unnamed_addr constant [32 x i8] zeroinitializer, align 1\n");
+    out.push_str("@.zork_hex_chars = private unnamed_addr constant [16 x i8] c\"0123456789abcdef\", align 1\n\n");
+    let log_call = if sbf_v3_syscalls {
+        format!("  call void inttoptr (i64 {SYSCALL_SOL_LOG} to ptr)(ptr %buf, i64 34)\n")
+    } else {
+        "  call void @sol_log_(ptr %buf, i64 34)\n".to_string()
+    };
+    out.push_str(&format!(
+        "define internal void @zork_log_u128(i128 %val) nounwind {{\n\
+entry:\n\
+  %buf = alloca [34 x i8], align 1\n\
+  %p0 = getelementptr inbounds [34 x i8], ptr %buf, i64 0, i64 0\n\
+  store i8 48, ptr %p0, align 1\n\
+  %p1 = getelementptr inbounds [34 x i8], ptr %buf, i64 0, i64 1\n\
+  store i8 120, ptr %p1, align 1\n\
+  %hi128 = lshr i128 %val, 64\n\
+  %hi = trunc i128 %hi128 to i64\n\
+  %lo = trunc i128 %val to i64\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i64 [ 0, %entry ], [ %inext, %loop ]\n\
+  %is_hi = icmp ult i64 %i, 16\n\
+  %word = select i1 %is_hi, i64 %hi, i64 %lo\n\
+  %mod_i = and i64 %i, 15\n\
+  %rem = sub i64 15, %mod_i\n\
+  %sh = mul i64 %rem, 4\n\
+  %shifted = lshr i64 %word, %sh\n\
+  %nib = and i64 %shifted, 15\n\
+  %hptr = getelementptr inbounds [16 x i8], ptr @.zork_hex_chars, i64 0, i64 %nib\n\
+  %hch = load i8, ptr %hptr, align 1\n\
+  %dst_idx = add i64 %i, 2\n\
+  %dptr = getelementptr inbounds [34 x i8], ptr %buf, i64 0, i64 %dst_idx\n\
+  store i8 %hch, ptr %dptr, align 1\n\
+  %inext = add i64 %i, 1\n\
+  %cond = icmp ult i64 %inext, 32\n\
+  br i1 %cond, label %loop, label %done\n\
+done:\n\
+{log_call}\
+  ret void\n\
+}}\n\n"
+    ));
 
     // Self-contained Zork runtime helpers (zero compiler-rt libcalls)
     let runtime_helpers = r#"define internal i128 @zork_hash_combine(i128 %seed, i128 %val) nounwind {
@@ -6641,6 +6779,22 @@ fn sol_log_bytes(msg: &[u8]) {
 
 #[allow(dead_code)]
 #[inline(always)]
+fn sol_log_u128(val: u128) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 34];
+    buf[0] = b'0';
+    buf[1] = b'x';
+    let mut i = 0usize;
+    while i < 32 {
+        let shift = (31 - i) * 4;
+        buf[2 + i] = HEX[((val >> shift) & 0xf) as usize];
+        i += 1;
+    }
+    sol_log_bytes(&buf);
+}
+
+#[allow(dead_code)]
+#[inline(always)]
 fn set_return_u128(val: u128) {
     #[cfg(target_os = "solana")]
     unsafe {
@@ -7074,6 +7228,7 @@ fn format_idl_account(
     ty: &MirType,
     is_mut: bool,
     record_seeds: &BTreeMap<String, Vec<MirValue>>,
+    auth_check: Option<&MirValue>,
 ) -> String {
     let (role, pda_part) = if let MirType::Record(rec_name) = ty {
         if let Some(seeds) = record_seeds.get(rec_name) {
@@ -7085,15 +7240,78 @@ fn format_idl_account(
     } else {
         ("account", String::new())
     };
+    let is_signer = match auth_check {
+        Some(MirValue::Local(auth_name)) => auth_name == name,
+        _ => false,
+    } || matches!(name, "signer" | "authority");
     format!(
-        r#"{{"name":"{}","type":"{}","role":"{}","isMut":{},"writable":{},"isSigner":false,"signer":false{}}}"#,
+        r#"{{"name":"{}","type":"{}","role":"{}","isMut":{},"writable":{},"isSigner":{},"signer":{}{}}}"#,
         json_escape_idl(name),
         solana_type_name(ty),
         role,
         is_mut,
         is_mut,
+        is_signer,
+        is_signer,
         pda_part
     )
+}
+
+fn format_idl_events_json(events: &[zork_ir::mir::MirEvent]) -> String {
+    let mut entries = Vec::with_capacity(events.len());
+    for ev in events {
+        let fields: Vec<String> = ev
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (n, t))| {
+                format!(
+                    r#"{{"name":"{}","type":"{}","index":{}}}"#,
+                    json_escape_idl(n),
+                    solana_type_name(t),
+                    ev.is_indexed(i)
+                )
+            })
+            .collect();
+        entries.push(format!(
+            r#"{{"name":"{}","fields":[{}]}}"#,
+            json_escape_idl(&ev.name),
+            fields.join(",")
+        ));
+    }
+    format!("[{}]", entries.join(","))
+}
+
+fn format_idl_errors_with_custom(custom: &[zork_ir::mir::MirError]) -> String {
+    let base = idl_errors_json();
+    if custom.is_empty() {
+        return base.to_string();
+    }
+    let mut out = base.trim_end_matches(']').to_string();
+    for (idx, err) in custom.iter().enumerate() {
+        let code = 100 + idx;
+        let msg = err.message.as_deref().unwrap_or(err.name.as_str());
+        let args: Vec<String> = err
+            .params
+            .iter()
+            .map(|(n, t)| {
+                format!(
+                    r#"{{"name":"{}","type":"{}"}}"#,
+                    json_escape_idl(n),
+                    solana_type_name(t)
+                )
+            })
+            .collect();
+        out.push_str(&format!(
+            r#",{{"code":{},"name":"{}","msg":"{}","args":[{}]}}"#,
+            code,
+            json_escape_idl(&err.name),
+            json_escape_idl(msg),
+            args.join(",")
+        ));
+    }
+    out.push(']');
+    out
 }
 
 /// Fallible variant of [`emit_idl_json_from_mir`] that rejects unsupported EVM-only features
@@ -7113,7 +7331,13 @@ pub fn emit_idl_json_from_mir(mir: &MirModule) -> String {
         let mut args = Vec::new();
         for (name, ty, is_mut) in &func.params {
             if matches!(ty, MirType::Record(_)) {
-                accounts.push(format_idl_account(name, ty, *is_mut, &mir.record_seeds));
+                accounts.push(format_idl_account(
+                    name,
+                    ty,
+                    *is_mut,
+                    &mir.record_seeds,
+                    func.auth_check.as_ref(),
+                ));
             } else {
                 args.push(format!(
                     r#"{{"name":"{}","type":"{}"}}"#,
@@ -7138,7 +7362,13 @@ pub fn emit_idl_json_from_mir(mir: &MirModule) -> String {
         let mut args = Vec::new();
         for (name, ty, is_mut) in &init.params {
             if matches!(ty, MirType::Record(_)) {
-                accounts.push(format_idl_account(name, ty, *is_mut, &mir.record_seeds));
+                accounts.push(format_idl_account(
+                    name,
+                    ty,
+                    *is_mut,
+                    &mir.record_seeds,
+                    init.auth_check.as_ref(),
+                ));
             } else {
                 args.push(format!(
                     r#"{{"name":"{}","type":"{}"}}"#,
@@ -7160,14 +7390,15 @@ pub fn emit_idl_json_from_mir(mir: &MirModule) -> String {
     format!(
         r#"{{"name":"{}","version":"{}","target":"sbf-solana-solana","metadata":{{"name":"{}","version":"{}","spec":"zork-0.4","discriminant":"u8"}},"instructions":[
 {}
-],"errors":{}}}
+],"events":{},"errors":{}}}
 "#,
         esc_name,
         mir.version,
         esc_name,
         mir.version,
         instrs.join(",\n"),
-        idl_errors_json()
+        format_idl_events_json(&mir.events),
+        format_idl_errors_with_custom(&mir.errors)
     )
 }
 

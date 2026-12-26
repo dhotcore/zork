@@ -1,6 +1,8 @@
 # Full Functionality ERC-20 Token Suite (`examples/token_suite/`)
 
-A modular, production-grade ERC-20 token suite written in **Zork v0.3** following the multi-file convention of [`examples/dao_suite/`](../dao_suite/). It provides **10 standalone, deployable token archetypes** under `modules/` plus a **unified `FullToken` orchestrator** (`token.zork`) combining all features into a single contract.
+A modular, production-grade ERC-20 token suite written in **Zork v0.4.6** following the multi-file convention of [`examples/dao_suite/`](../dao_suite/). It provides **standalone, deployable token archetypes** under `modules/` (including MetaMask-ready `modules/erc20_standard.zork` using `singleton entity` + `indexed` events + dynamic `String` returns) plus a **unified `FullToken` orchestrator** (`token.zork`) combining all features into a single contract.
+
+> **`singleton entity` vs keyed `entity`**: For Solidity-style MetaMask-ready EIP-20 ABIs (no `bytes32` record ID argument), use [`std/erc20.zork`](../../std/erc20.zork) or [`modules/erc20_standard.zork`](modules/erc20_standard.zork) (`singleton entity`). `FullToken` (`token.zork`) intentionally uses keyed `entity` records across its multi-chain parity harnesses. `Dict<K, V>` and `Map<K, V>` are exact aliases in Zork.
 
 ## Architecture
 
@@ -16,7 +18,8 @@ A modular, production-grade ERC-20 token suite written in **Zork v0.3** followin
 | `modules/votes.zork` | `VotesToken` | ERC20Votes (Governance) | `mint`, `delegate_votes`, `undelegate_votes`, `transfer_votes`, `get_votes`, `get_delegate` (exact `delegated_amount` conservation, no phantom votes) |
 | `modules/permit.zork` | `PermitToken` | EIP-2612-style Permit & Nonces | `permit` (deadline + nonce replay protection, caller-authorized), `invalidate_nonce`, `get_nonce`, `allowance_of` |
 | `modules/timelock_vesting.zork` | `VestingToken` | Automated Vesting | `set_schedule` (admin-only), `fund_pool`, `release_vested` (`automated every`), `revoke_schedule` (admin-only), `get_released`, `balance_of` |
-| `token.zork` | `FullToken` | Unified Full-Feature ERC-20 | Imports `std::{token,access,math,vesting}` + all 10 `modules::*` — 34 actions, 18 views, 4 Z3-proved invariants, 14,948 bytes raw EVM bytecode |
+| `modules/erc20_standard.zork` | `Erc20Standard` | MetaMask-ready EIP-20 | `singleton entity`, `indexed` events, `Dict`/`Map` balances & allowances, dynamic `String` returns (`name`, `symbol`, `decimals`, `transfer`, `approve`, `transferFrom`, `mint`, `burn`) |
+| `token.zork` | `FullToken` | Unified Full-Feature ERC-20 | Imports `std::{token,access,math,vesting}` + all 10 `modules::*` — 34 actions, 18 views, 4 Z3-proved invariants |
 
 ## Quick Commands
 
@@ -61,5 +64,6 @@ python3 examples/token_suite/test_live_solana.py
 
 ## Notes & Limitations
 
-- `permit` enforces deadline (`deadline >= timestamp`) and nonce replay protection (`invalidate_nonce` included) with `by token_owner` caller authorization because Zork v0.3 does not yet expose a built-in `ecrecover` / Ed25519 signature-recovery primitive.
+- `v0.4.6` adds typed integer suffixes (`1u8`, `42u64`, `0xffu8`, `-5i32`, `u256`/`i256`), `E0221` range validation, `E0222` (rejects bare decimal literals in favor of `Amount<T, decimals: N>`), opt-in `--warn-zero-transfer` (`E0210`), `payable`/`msg_value` on EVM, `validate_evm_mir`, custom `error` ABI/IDL wiring, Solana 32-byte native `Pubkey`, Anchor-style LE integer PDA seeds, Borsh `String`/`Bytes` (`Map<_, String/Bytes>`), Solana `Emit` logs, and Anchor IDL `events`/`errors`/`isSigner`.
+- `permit` enforces deadline (`deadline >= timestamp`) and nonce replay protection (`invalidate_nonce` included) with `by token_owner` caller authorization because Zork does not yet expose a built-in `ecrecover` / Ed25519 signature-recovery primitive.
 - `voting_power` maintains exact conservation (`sum(voting_power) == total_supply`) by tracking `has_delegate` and `delegated_amount`; accounts with an active delegation must call `undelegate_votes` before transferring or burning their delegated balance.

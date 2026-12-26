@@ -168,11 +168,11 @@ impl Parser {
                     break;
                 }
                 if matches!(self.peek().kind, TokenKind::At) {
-                    while !matches!(self.peek().kind, TokenKind::Newline | TokenKind::Eof) {
-                        self.bump();
-                    }
-                    self.skip_newlines();
-                    continue;
+                    let at_span = self.peek().span;
+                    return Err(self.err(
+                        "decorators (@...) inside interfaces are not yet supported",
+                        at_span,
+                    ));
                 }
                 match self.peek().kind {
                     TokenKind::View => {
@@ -210,10 +210,18 @@ impl Parser {
                         });
                     }
                     TokenKind::Event => {
-                        let _ = self.parse_event()?;
+                        let ev_span = self.peek().span;
+                        return Err(self.err(
+                            format!("event declarations inside interface '{}' are not yet supported", name),
+                            ev_span,
+                        ));
                     }
                     TokenKind::Error => {
-                        let _ = self.parse_error()?;
+                        let err_span = self.peek().span;
+                        return Err(self.err(
+                            format!("error declarations inside interface '{}' are not yet supported", name),
+                            err_span,
+                        ));
                     }
                     _ => {
                         let t = self.peek().clone();
@@ -256,6 +264,7 @@ impl Parser {
 
         let mut version = None;
         let mut upgradeable = None;
+        let mut attributes = Vec::new();
         let mut items = Vec::new();
         while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::Eof) {
             self.skip_newlines();
@@ -263,10 +272,30 @@ impl Parser {
                 break;
             }
             if matches!(self.peek().kind, TokenKind::At) {
-                // Skip @attr(...) decorator line
+                // Capture @attr(...) decorator as contract metadata (checker emits W0202 warning).
+                let mut attr_parts = Vec::new();
                 while !matches!(self.peek().kind, TokenKind::Newline | TokenKind::Eof) {
-                    self.bump();
+                    let tok = self.bump();
+                    let part = match tok.kind {
+                        TokenKind::At => "@".to_string(),
+                        TokenKind::Ident(s) => s,
+                        TokenKind::Int(s) | TokenKind::Decimal(s) | TokenKind::Hex(s) => s,
+                        TokenKind::Str(s) => format!("\"{s}\""),
+                        TokenKind::LParen => "(".to_string(),
+                        TokenKind::RParen => ")".to_string(),
+                        TokenKind::LBracket => "[".to_string(),
+                        TokenKind::RBracket => "]".to_string(),
+                        TokenKind::Colon => ":".to_string(),
+                        TokenKind::Comma => ",".to_string(),
+                        TokenKind::Dot => ".".to_string(),
+                        TokenKind::Eq => "=".to_string(),
+                        TokenKind::True => "true".to_string(),
+                        TokenKind::False => "false".to_string(),
+                        other => format!("{other:?}").to_lowercase(),
+                    };
+                    attr_parts.push(part);
                 }
+                attributes.push(attr_parts.join(""));
                 self.skip_newlines();
                 continue;
             }
@@ -337,6 +366,7 @@ impl Parser {
             version,
             upgradeable,
             implements,
+            attributes,
             items,
             span: Span { start: start.start, end: self.peek().span.end },
         })
@@ -378,18 +408,16 @@ impl Parser {
             if matches!(self.peek().kind, TokenKind::Dedent | TokenKind::Eof) {
                 break;
             }
-            let (v, _) = self.expect_ident()?;
-            variants.push(v);
+            let (v, vspan) = self.expect_ident()?;
+            variants.push(v.clone());
             if matches!(self.peek().kind, TokenKind::LParen) {
-                let mut depth = 1;
-                self.bump();
-                while depth > 0 && !matches!(self.peek().kind, TokenKind::Eof) {
-                    match self.bump().kind {
-                        TokenKind::LParen => depth += 1,
-                        TokenKind::RParen => depth -= 1,
-                        _ => {}
-                    }
-                }
+                return Err(self.err(
+                    format!(
+                        "enum variant payloads are not yet supported (variant '{}' in enum '{}')",
+                        v, name
+                    ),
+                    vspan,
+                ));
             }
             self.expect(TokenKind::Newline)?;
         }
@@ -580,12 +608,11 @@ impl Parser {
         while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::Eof) {
             self.skip_newlines();
             if matches!(self.peek().kind, TokenKind::At) {
-                // Skip @attr(...) decorator line
-                while !matches!(self.peek().kind, TokenKind::Newline | TokenKind::Eof) {
-                    self.bump();
-                }
-                self.skip_newlines();
-                continue;
+                let at_span = self.peek().span;
+                return Err(self.err(
+                    "decorators (@...) are not yet supported",
+                    at_span,
+                ));
             }
             match self.peek().kind {
                 TokenKind::Requires => requires.push(self.parse_require()?),
@@ -633,12 +660,11 @@ impl Parser {
         while !matches!(self.peek().kind, TokenKind::Dedent | TokenKind::Eof) {
             self.skip_newlines();
             if matches!(self.peek().kind, TokenKind::At) {
-                // Skip @attr(...) decorator line
-                while !matches!(self.peek().kind, TokenKind::Newline | TokenKind::Eof) {
-                    self.bump();
-                }
-                self.skip_newlines();
-                continue;
+                let at_span = self.peek().span;
+                return Err(self.err(
+                    "decorators (@...) are not yet supported",
+                    at_span,
+                ));
             }
             match self.peek().kind {
                 TokenKind::By => {

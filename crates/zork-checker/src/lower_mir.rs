@@ -196,6 +196,7 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
     let _ = const_decls;
 
     let mut events = Vec::new();
+    let mut errors = Vec::new();
     let mut init_fn = None;
     let mut functions = Vec::new();
 
@@ -209,6 +210,16 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                     .map(|p| (p.name.clone(), lower_type_with_enums(&p.ty, &enum_names)))
                     .collect(),
                 indexed: ev.indexed.clone(),
+            });
+        } else if let ContractItem::Error(err) = item {
+            errors.push(MirError {
+                name: err.name.clone(),
+                message: err.message.clone(),
+                params: err
+                    .params
+                    .iter()
+                    .map(|p| (p.name.clone(), lower_type_with_enums(&p.ty, &enum_names)))
+                    .collect(),
             });
         } else if let ContractItem::Init(init) = item {
             let params: Vec<(String, MirType, bool)> = init
@@ -304,6 +315,7 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params,
                 ret_ty: MirType::Unit,
@@ -352,6 +364,11 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                 .automated
                 .as_ref()
                 .map(|a| lower_pure_expr(&a.interval, &ctx, &scope, 0));
+            let automated_when = action
+                .automated
+                .as_ref()
+                .and_then(|a| a.condition.as_ref())
+                .map(|c| lower_pure_expr(c, &ctx, &scope, 0));
 
             let mut cfg = CfgBuilder::new();
             if let Some(auto) = &action.automated {
@@ -410,6 +427,7 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                 is_payable: action.is_payable,
                 automated: action.automated.is_some(),
                 automated_interval,
+                automated_when,
                 auth_check,
                 params,
                 ret_ty,
@@ -456,6 +474,7 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params,
                 ret_ty,
@@ -510,6 +529,7 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                 is_payable: false,
                 automated: false,
                 automated_interval: None,
+                automated_when: None,
                 auth_check: None,
                 params: vec![],
                 ret_ty: MirType::Unit,
@@ -522,6 +542,7 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
         name: contract.name.clone(),
         version: contract.version.unwrap_or(1),
         events,
+        errors,
         singleton_records,
         record_seeds,
         init: init_fn,
@@ -1450,10 +1471,23 @@ fn lower_stmt_cfg(
                 from: from_v,
             });
         }
-        Stmt::Create { type_name, .. } => {
+        Stmt::Create { type_name, fields, .. } => {
             cfg.push_stmt(MirStmt::Create {
                 type_name: type_name.clone(),
             });
+            for (field_name, field_expr) in fields {
+                let expected = ctx
+                    .record_fields
+                    .get(&(type_name.clone(), field_name.clone()));
+                let val = lower_expr_cfg(field_expr, ctx, scope, cfg, depth, None, expected);
+                cfg.push_stmt(MirStmt::Assign {
+                    target: MirValue::Field {
+                        base: type_name.clone(),
+                        field: field_name.clone(),
+                    },
+                    value: val,
+                });
+            }
         }
         Stmt::Destroy { target, .. } => {
             let t = lower_expr_cfg(target, ctx, scope, cfg, depth, None, None);

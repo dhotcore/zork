@@ -6,8 +6,8 @@ contract StdMultisig
     amount: Amount<u128, decimals: 6>
 
   entity MultisigConfig
-    threshold: u64
-    owner_count: u64
+    threshold: u64 = 1
+    owner_count: u64 = 1
 
   entity TxProposal
     id: u64

@@ -549,3 +549,55 @@ contract TypedIntSeeds
     assert!(tokens.iter().any(|t| matches!(&t.kind, zork_syntax::token::TokenKind::Decimal(v) if v == "1.5")));
     assert!(tokens.iter().any(|t| matches!(&t.kind, zork_syntax::token::TokenKind::Hex(v) if v == "0xdeadbeef")));
 }
+
+#[test]
+fn rejects_silent_skip_constructs_and_preserves_contract_attrs() {
+    let iface_attr = r#"
+interface IBad
+  @evm(slot: 0)
+  view get() -> u64
+"#;
+    let err = parse_source(iface_attr).expect_err("interface decorator should error");
+    assert_eq!(err.code, "E0100");
+    assert!(err.message.contains("decorators"), "unexpected msg: {}", err.message);
+
+    let iface_event = r#"
+interface IBadEvent
+  event Ping()
+"#;
+    let err = parse_source(iface_event).expect_err("interface event should error");
+    assert_eq!(err.code, "E0100");
+    assert!(err.message.contains("event declarations"), "unexpected msg: {}", err.message);
+
+    let iface_error = r#"
+interface IBadError
+  error Boom()
+"#;
+    let err = parse_source(iface_error).expect_err("interface error should error");
+    assert_eq!(err.code, "E0100");
+    assert!(err.message.contains("error declarations"), "unexpected msg: {}", err.message);
+
+    let enum_payload = r#"
+contract BadEnum
+  enum Status
+    Active(since: u64)
+  entity S
+    x: u64 = 0
+"#;
+    let err = parse_source(enum_payload).expect_err("enum variant payload should error");
+    assert_eq!(err.code, "E0100");
+    assert!(err.message.contains("enum variant payloads"), "unexpected msg: {}", err.message);
+
+    let contract_attr = r#"
+contract WithAttr
+  @evm(slot: 0)
+  @version(1.2)
+  entity S
+    x: u64 = 0
+"#;
+    let prog = parse_source(contract_attr).expect("contract @attr should parse as metadata");
+    assert_eq!(
+        prog.contracts[0].attributes,
+        vec!["@evm(slot:0)".to_string(), "@version(1.2)".to_string()]
+    );
+}

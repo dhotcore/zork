@@ -1071,3 +1071,115 @@ contract ValidBounds
     let prog = parse_source(valid_src).expect("valid bounds should parse");
     check_program(&prog).expect("valid bounds should pass checker");
 }
+
+#[test]
+fn decimal_literal_emits_e0222() {
+    let src = r#"
+contract BadDecimalLit
+  entity Cfg
+    rate: u64 = 0
+  action set_rate(cfg: mut Cfg)
+    by caller
+    does
+      cfg.rate = 1.5
+"#;
+    let prog = parse_source(src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("decimal literal must be rejected");
+    assert!(
+        errs.iter().any(|d| d.code == "E0222"),
+        "expected E0222 for decimal literal, got: {errs:?}"
+    );
+}
+
+#[test]
+fn batch2_old_outside_ensures_rejected_and_warnings_emitted() {
+    use zork_checker::check_metadata_warnings;
+    use zork_checker::lower_mir::lower_contract_to_mir;
+    use zork_ir::mir::{MirStmt, MirValue};
+    let bad_req = r#"
+contract BadOldReq
+  entity Vault
+    bal: u64 = 0
+  action inc(v: mut Vault)
+    by anyone
+    requires v.bal == old(v.bal)
+    does
+      v.bal = v.bal + 1
+"#;
+    let prog = parse_source(bad_req).expect("parse ok");
+    let errs = check_program(&prog).expect_err("old() in requires must be rejected");
+    assert!(
+        errs.iter().any(|d| d.code == "E0205"),
+        "expected E0205 for old() in requires, got: {errs:?}"
+    );
+
+    let bad_body = r#"
+contract BadOldBody
+  entity Vault
+    bal: u64 = 0
+  action inc(v: mut Vault)
+    by anyone
+    does
+      v.bal = old(v.bal) + 1
+"#;
+    let prog = parse_source(bad_body).expect("parse ok");
+    let errs = check_program(&prog).expect_err("old() in body must be rejected");
+    assert!(
+        errs.iter().any(|d| d.code == "E0205"),
+        "expected E0205 for old() in body, got: {errs:?}"
+    );
+
+    let meta_warns = r#"
+contract MetaWarn
+  upgradeable by cfg.owner
+  @evm(slot: 0)
+  entity Cfg
+    owner: Address
+    active: Bool = true
+    interval: u64 = 60
+  resource Ticket
+    owner: Address
+    id: u64
+  error ZeroAmount("amount must be positive")
+  error Unauthorized(who: Address)
+  action run(cfg: mut Cfg, amt: u64)
+    by anyone
+    automated every cfg.interval when cfg.active
+    does
+      create Ticket(owner: caller, id: amt)
+    ensures cfg.interval >= old(cfg.interval)
+"#;
+    let prog = parse_source(meta_warns).expect("parse ok");
+    check_program(&prog).expect("metadata warnings must not fail check");
+    let warns = check_metadata_warnings(&prog);
+    assert!(
+        warns.iter().any(|d| d.code == "W0201" && d.severity == zork_diagnostics::Severity::Warning),
+        "expected W0201 warning for upgradeable by, got: {warns:?}"
+    );
+    assert!(
+        warns.iter().any(|d| d.code == "W0202" && d.severity == zork_diagnostics::Severity::Warning),
+        "expected W0202 warning for @attr decorator, got: {warns:?}"
+    );
+
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
+    assert_eq!(mir.errors.len(), 2);
+    assert_eq!(mir.errors[0].name, "ZeroAmount");
+    assert_eq!(mir.errors[0].message.as_deref(), Some("amount must be positive"));
+    assert_eq!(mir.errors[1].name, "Unauthorized");
+    assert_eq!(mir.errors[1].params.len(), 1);
+
+    let run = mir.functions.iter().find(|f| f.name == "run").unwrap();
+    assert_eq!(
+        run.automated_when,
+        Some(MirValue::Field { base: "cfg".into(), field: "active".into() })
+    );
+    let stmts: Vec<&MirStmt> = run.blocks.iter().flat_map(|b| b.stmts.iter()).collect();
+    assert!(
+        stmts.iter().any(|s| matches!(s, MirStmt::Assign { target: MirValue::Field { base, field }, .. } if base == "Ticket" && field == "owner")),
+        "expected Ticket.owner initializer assign in MIR"
+    );
+    assert!(
+        stmts.iter().any(|s| matches!(s, MirStmt::Assign { target: MirValue::Field { base, field }, .. } if base == "Ticket" && field == "id")),
+        "expected Ticket.id initializer assign in MIR"
+    );
+}

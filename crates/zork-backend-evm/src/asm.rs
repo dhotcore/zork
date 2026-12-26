@@ -822,6 +822,9 @@ fn collect_fn_locals(
                     ..
                 } => register(n),
                 MirStmt::CheckedBinOp { dst, .. } => register(dst),
+                MirStmt::ExternalCall {
+                    ret_dst: Some(dst), ..
+                } => register(dst),
                 _ => {}
             }
         }
@@ -941,13 +944,21 @@ fn count_local_uses_in_fn(func: &MirFunction) -> HashMap<String, usize> {
                         count_local_uses_in_val(a, &mut counts);
                     }
                 }
-                MirStmt::ExternalCall { target, args } => {
+                MirStmt::ExternalCall {
+                    target,
+                    args,
+                    eth_value,
+                    ..
+                } => {
                     *counts.entry(target.clone()).or_insert(0) += 1;
                     if let Some((base, _)) = target.split_once("::") {
                         *counts.entry(base.to_string()).or_insert(0) += 1;
                     }
                     for a in args {
                         count_local_uses_in_val(a, &mut counts);
+                    }
+                    if let Some(ev) = eth_value {
+                        count_local_uses_in_val(ev, &mut counts);
                     }
                 }
                 MirStmt::Create { .. } => {}
@@ -2504,7 +2515,12 @@ fn emit_fn_blocks(
                     };
                     ops.push(log_op);
                 }
-                MirStmt::ExternalCall { target, args } => {
+                MirStmt::ExternalCall {
+                    target,
+                    args,
+                    ret_dst,
+                    eth_value,
+                } => {
                     let resolved = resolve_external_call(
                         target,
                         args,
@@ -2887,7 +2903,11 @@ fn emit_fn_blocks(
                     }
 
                     // Push CALL / STATICCALL arguments
-                    ops.push(Op::Push0); // retSize
+                    if ret_dst.is_some() {
+                        ops.push(Op::Push1(32)); // retSize
+                    } else {
+                        ops.push(Op::Push0); // retSize
+                    }
                     ops.push(Op::Push0); // retOffset
                     if has_runtime_dyn {
                         ops.push(push_u64(tail_mem));
@@ -2899,12 +2919,34 @@ fn emit_fn_blocks(
                     }
                     ops.push(push_u64(calldata_base)); // argsOffset
                     if env.is_action || env.in_init {
-                        ops.push(Op::Push0); // value = 0
+                        if let Some(ev) = eth_value {
+                            emit_val_ops(ev, env, layout, ops); // value
+                        } else {
+                            ops.push(Op::Push0); // value = 0
+                        }
+                        // Zero 0x00 return buffer AFTER evaluating eth_value so scratch
+                        // keccak256 reads inside eth_value cannot leave garbage in 0x00.
+                        if ret_dst.is_some() {
+                            ops.push(Op::Push0);
+                            ops.push(Op::Push0);
+                            ops.push(Op::MStore);
+                        }
                         ops.push(push_u64(callee_mem));
                         ops.push(Op::MLoad); // address
                         ops.push(Op::Gas); // gas
                         ops.push(Op::Call);
                     } else {
+                        if eth_value.is_some() {
+                            panic!(
+                                "EVM backend: external call '{target}' in view '{}' cannot forward ETH value",
+                                env.func_name
+                            );
+                        }
+                        if ret_dst.is_some() {
+                            ops.push(Op::Push0);
+                            ops.push(Op::Push0);
+                            ops.push(Op::MStore);
+                        }
                         ops.push(push_u64(callee_mem));
                         ops.push(Op::MLoad); // address
                         ops.push(Op::Gas); // gas
@@ -2922,6 +2964,22 @@ fn emit_fn_blocks(
                     ops.push(Op::Revert);
                     ops.push(Op::LabelDyn(lbl_ok));
                     ops.push(Op::JumpDest);
+                    if let Some(dst) = ret_dst {
+                        ops.push(Op::Push0);
+                        ops.push(Op::MLoad);
+                        if let Some(&mem_off) = env.mem_locals.get(dst) {
+                            ops.push(push_u64(mem_off));
+                            ops.push(Op::MStore);
+                        } else {
+                            let dst_slot = env
+                                .storage_locals
+                                .get(dst)
+                                .copied()
+                                .unwrap_or_else(|| layout.slot_of_field(&func.name, dst));
+                            ops.push(push_u64(dst_slot));
+                            ops.push(Op::SStore);
+                        }
+                    }
                 }
             }
         }
@@ -3596,6 +3654,8 @@ pub fn assemble_mir_to_evm_with_options(mir: &MirModule, use_transient_guard: bo
                         .filter(|(_, t, _)| is_singleton_param(mir, t))
                         .map(|(n, _, _)| n.clone())
                         .collect();
+                    // Chainlink's parameterless checkUpkeep(bytes) has no record ID in scope,
+                    // so per-record `when` conditions cannot be evaluated here (W0203).
                     if !crate::when_references_non_singleton_param(
                         when_val,
                         &fn_rec_params,

@@ -450,13 +450,11 @@ int main(void) {
     rc = call_ep(state, sizeof(state), 1, 0, admin, prog, ix, 1, prog, &ab);
     if (rc != 7 || ab) { fprintf(stderr, "readonly expected 7 got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
-    // 6. Action before init -> 18 (mint disc 0: 1 + 16 + 16 + 32 + 16 = 81)
+    // 6. Action before init -> 18 (mint disc 0: 1 + 32 + 16 = 49)
     ix[0] = 0;
-    put_u128(ix + 1, 1);
-    put_u128(ix + 17, 2);
-    memcpy(ix + 33, attacker, 32);
-    put_u128(ix + 65, 100);
-    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 81, prog, &ab);
+    memcpy(ix + 1, attacker, 32);
+    put_u128(ix + 33, 100);
+    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 49, prog, &ab);
     if (rc != 18 || ab) { fprintf(stderr, "uninit expected 18 got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
     // 7. Init with truncated ix_data -> 9
@@ -464,56 +462,51 @@ int main(void) {
     rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 17, prog, &ab);
     if (rc != 9 || ab) { fprintf(stderr, "trunc init expected 9 got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
-    // 8. Init with zero Address -> 17 (init disc 10: 1 + 16 + 32 + 16 = 65)
+    // 8. Init with zero Address -> 17 (init disc 10: 1 + 32 + 16 = 49)
     ix[0] = 10;
-    put_u128(ix + 1, 1);
-    memset(ix + 17, 0, 32);
-    put_u128(ix + 49, 1000);
-    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 65, prog, &ab);
+    memset(ix + 1, 0, 32);
+    put_u128(ix + 33, 1000);
+    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 49, prog, &ab);
     if (rc != 17 || ab) { fprintf(stderr, "zero addr init expected 17 got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
     // 9. Init with missing signer -> 13
     ix[0] = 10;
-    put_u128(ix + 1, 1);
-    memcpy(ix + 17, admin, 32);
-    put_u128(ix + 49, 1000);
-    rc = call_ep(state, sizeof(state), 0, 1, admin, prog, ix, 65, prog, &ab);
+    memcpy(ix + 1, admin, 32);
+    put_u128(ix + 33, 1000);
+    rc = call_ep(state, sizeof(state), 0, 1, admin, prog, ix, 49, prog, &ab);
     if (rc != 13 || ab) { fprintf(stderr, "nosig init expected 13 got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
     // 10. Valid init -> 0
-    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 65, prog, &ab);
+    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 49, prog, &ab);
     if (rc != 0 || ab) { fprintf(stderr, "valid init expected 0 got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
     // 11. Double init -> 5
-    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 65, prog, &ab);
+    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 49, prog, &ab);
     if (rc != 5 || ab) { fprintf(stderr, "double init expected 5 got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
     // 12. Unauthorized mint -> 13
     ix[0] = 0;
-    put_u128(ix + 1, 1);
-    put_u128(ix + 17, 2);
-    memcpy(ix + 33, attacker, 32);
-    put_u128(ix + 65, 100);
-    rc = call_ep(state, sizeof(state), 1, 1, attacker, prog, ix, 81, prog, &ab);
+    memcpy(ix + 1, attacker, 32);
+    put_u128(ix + 33, 100);
+    rc = call_ep(state, sizeof(state), 1, 1, attacker, prog, ix, 49, prog, &ab);
     if (rc != 13 || ab) { fprintf(stderr, "unauth mint expected 13 got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
     // 13. Valid mint 400 -> 0
-    put_u128(ix + 65, 400);
-    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 81, prog, &ab);
+    put_u128(ix + 33, 400);
+    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 49, prog, &ab);
     if (rc != 0 || ab) { fprintf(stderr, "valid mint expected 0 got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
     // 14. Over-cap mint 601 -> 10 (requires fail)
-    put_u128(ix + 65, 601);
-    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 81, prog, &ab);
+    put_u128(ix + 33, 601);
+    rc = call_ep(state, sizeof(state), 1, 1, admin, prog, ix, 49, prog, &ab);
     if (rc != 10 || ab) { fprintf(stderr, "overcap mint expected 10 got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
     // 15. Tiny 32B KV account exhaustion -> 4 or abort
     memset(tiny, 0, sizeof(tiny));
     ix[0] = 10;
-    put_u128(ix + 1, 1);
-    memcpy(ix + 17, admin, 32);
-    put_u128(ix + 49, 1000);
-    rc = call_ep(tiny, sizeof(tiny), 1, 1, admin, prog, ix, 65, prog, &ab);
+    memcpy(ix + 1, admin, 32);
+    put_u128(ix + 33, 1000);
+    rc = call_ep(tiny, sizeof(tiny), 1, 1, admin, prog, ix, 49, prog, &ab);
     if (!(rc == 4 || ab)) { fprintf(stderr, "tiny kv expected 4 or abort got %llu ab=%d\n", (unsigned long long)rc, ab); return 1; }
 
     printf("HOST_HARNESS_PASS: 15/15 adversarial & functional checks passed on ProdToken .ll\n");
@@ -542,6 +535,118 @@ def deploy_so(so_path, keypair_path, program_id_kp=None):
     return b58decode(json.loads(res)["programId"])
 
 
+def test_web3dao_live(label, prog_pk, discs, payer_sk, owner_sk, gov_sk, guardian_sk, timelock_sk, member_sk):
+    state_sk = SigningKey.generate()
+    create_program_account(payer_sk, state_sk, prog_pk, 16384)
+    state_pk = pubkey_bytes(state_sk)
+    owner_pk = pubkey_bytes(owner_sk)
+    gov_pk = pubkey_bytes(gov_sk)
+    guardian_pk = pubkey_bytes(guardian_sk)
+    timelock_pk = pubkey_bytes(timelock_sk)
+    member_pk = pubkey_bytes(member_sk)
+    cfg_pk = pubkey_bytes(SigningKey.generate())
+    m_pk = pubkey_bytes(SigningKey.generate())
+    t_pk = pubkey_bytes(SigningKey.generate())
+    p_pk = pubkey_bytes(SigningKey.generate())
+
+    def metas(rec_pks, signer_pk, writable=True):
+        return [(state_pk, False, writable)] + [(pk, False, False) for pk in rec_pks] + [(signer_pk, True, False)]
+
+    # Uninitialized call must fail with Custom(18)
+    ok, code, _, _ = build_and_send_tx(
+        [payer_sk, gov_sk],
+        [(prog_pk, metas([cfg_pk, m_pk], gov_pk), encode_ix(discs["add_member"], member_pk, 150))],
+        fee_payer=payer_sk,
+    )
+    assert not ok and code == 18, f"{label}: uninit expected 18 got {ok}/{code}"
+
+    # Init DAO: config, owner, guardian, governance, timelock, quorum=100
+    init_disc = discs.get("init", discs.get("initialize"))
+    ok, code, _, logs = build_and_send_tx(
+        [payer_sk, owner_sk],
+        [(prog_pk, metas([cfg_pk], owner_pk), encode_ix(init_disc, owner_pk, guardian_pk, gov_pk, timelock_pk, 100))],
+        fee_payer=payer_sk,
+    )
+    assert ok, f"{label}: init failed: {code} {logs}"
+
+    # Unauthorized add_member by member must fail with Custom(13)
+    ok, code, _, _ = build_and_send_tx(
+        [payer_sk, member_sk],
+        [(prog_pk, metas([cfg_pk, m_pk], member_pk), encode_ix(discs["add_member"], member_pk, 150))],
+        fee_payer=payer_sk,
+    )
+    assert not ok and code == 13, f"{label}: unauth add_member expected 13 got {ok}/{code}"
+
+    # Authorized add_member by governance
+    ok, code, _, logs = build_and_send_tx(
+        [payer_sk, gov_sk],
+        [(prog_pk, metas([cfg_pk, m_pk], gov_pk), encode_ix(discs["add_member"], member_pk, 150))],
+        fee_payer=payer_sk,
+    )
+    assert ok, f"{label}: add_member failed: {code} {logs}"
+
+    # mint_treasury by governance
+    ok, code, _, logs = build_and_send_tx(
+        [payer_sk, gov_sk],
+        [(prog_pk, metas([cfg_pk, t_pk], gov_pk), encode_ix(discs["mint_treasury"], 1000))],
+        fee_payer=payer_sk,
+    )
+    assert ok, f"{label}: mint_treasury failed: {code} {logs}"
+
+    # create_proposal by member
+    ok, code, _, logs = build_and_send_tx(
+        [payer_sk, member_sk],
+        [(prog_pk, metas([cfg_pk, p_pk], member_pk), encode_ix(discs["create_proposal"], 250))],
+        fee_payer=payer_sk,
+    )
+    assert ok, f"{label}: create_proposal failed: {code} {logs}"
+
+    # vote by member (150 >= quorum 100) — vote(config, proposal, member)
+    ok, code, _, logs = build_and_send_tx(
+        [payer_sk, member_sk],
+        [(prog_pk, metas([cfg_pk, p_pk, m_pk], member_pk), encode_ix(discs["vote"]))],
+        fee_payer=payer_sk,
+    )
+    assert ok, f"{label}: vote failed: {code} {logs}"
+
+    # Double vote must revert
+    ok, code, _, _ = build_and_send_tx(
+        [payer_sk, member_sk],
+        [(prog_pk, metas([cfg_pk, p_pk, m_pk], member_pk), encode_ix(discs["vote"]))],
+        fee_payer=payer_sk,
+    )
+    assert not ok, f"{label}: double vote should revert"
+
+    # pause by guardian blocks mint_treasury; unpause by governance restores it
+    ok, code, _, logs = build_and_send_tx(
+        [payer_sk, guardian_sk],
+        [(prog_pk, metas([cfg_pk], guardian_pk), encode_ix(discs["pause"]))],
+        fee_payer=payer_sk,
+    )
+    assert ok, f"{label}: pause failed: {code} {logs}"
+    ok, code, _, _ = build_and_send_tx(
+        [payer_sk, gov_sk],
+        [(prog_pk, metas([cfg_pk, t_pk], gov_pk), encode_ix(discs["mint_treasury"], 10))],
+        fee_payer=payer_sk,
+    )
+    assert not ok, f"{label}: mint_treasury while paused should revert"
+    ok, code, _, logs = build_and_send_tx(
+        [payer_sk, gov_sk],
+        [(prog_pk, metas([cfg_pk], gov_pk), encode_ix(discs["unpause"]))],
+        fee_payer=payer_sk,
+    )
+    assert ok, f"{label}: unpause failed: {code} {logs}"
+
+    # cancel_proposal by guardian
+    ok, code, _, logs = build_and_send_tx(
+        [payer_sk, guardian_sk],
+        [(prog_pk, metas([cfg_pk, p_pk], guardian_pk), encode_ix(discs["cancel_proposal"]))],
+        fee_payer=payer_sk,
+    )
+    assert ok, f"{label}: cancel_proposal failed: {code} {logs}"
+    print(f"[PASS] {label}: multi-action Web3Dao flow (init/auth/member/mint/propose/vote/double-vote/pause/unpause/cancel)")
+
+
 def test_prod_token_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, user2_sk):
     state_sk = SigningKey.generate()
     create_program_account(payer_sk, state_sk, prog_pk, 4096)
@@ -556,7 +661,7 @@ def test_prod_token_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, use
     # Action before init -> Custom(18)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(0, 1, 2, user_h, 100))],
+        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(0, user_h, 100))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 18, f"{label}: uninit expected 18 got {ok}/{code}"
@@ -564,7 +669,7 @@ def test_prod_token_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, use
     # Init zero Address -> Custom(17)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(10, 1, b"\x00" * 32, 1000))],
+        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(10, b"\x00" * 32, 1000))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 17, f"{label}: zero addr expected 17 got {ok}/{code}"
@@ -572,7 +677,7 @@ def test_prod_token_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, use
     # Valid init -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(10, 1, admin_h, 1000))],
+        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(10, admin_h, 1000))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: init failed: {code} {logs}"
@@ -580,7 +685,7 @@ def test_prod_token_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, use
     # Double init -> Custom(5)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(10, 1, admin_h, 1000))],
+        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(10, admin_h, 1000))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 5, f"{label}: double init expected 5 got {ok}/{code}"
@@ -588,7 +693,7 @@ def test_prod_token_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, use
     # Read-only state on mint -> Custom(7)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(0, 1, 2, user_h, 100))],
+        [(prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(0, user_h, 100))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 7, f"{label}: readonly expected 7 got {ok}/{code}"
@@ -596,7 +701,7 @@ def test_prod_token_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, use
     # Wrong signer on mint -> Custom(13)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, [(state_pk, False, True), (user_pk, True, False)], encode_ix(0, 1, 2, user_h, 100))],
+        [(prog_pk, [(state_pk, False, True), (user_pk, True, False)], encode_ix(0, user_h, 100))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 13, f"{label}: wrong signer expected 13 got {ok}/{code}"
@@ -604,7 +709,7 @@ def test_prod_token_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, use
     # Valid mint 400 -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(0, 1, 2, user_h, 400))],
+        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(0, user_h, 400))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: mint failed: {code} {logs}"
@@ -612,58 +717,58 @@ def test_prod_token_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, use
     # Over-cap mint 601 -> Custom(10) (400 + 601 > 1000)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(0, 1, 2, user_h, 601))],
+        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(0, user_h, 601))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: overcap expected 10 got {ok}/{code}"
 
     # Mirror Anvil test_prod_token: get_supply, balance_of, approve, allowance_of, transfer_from, burn, pause, transfer, unpause
     m1 = [(state_pk, False, False), (admin_pk, True, False)]
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["get_supply"], 1)) == 400
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["balance_of"], 2, user_h)) == 400
+    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["get_supply"])) == 400
+    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["balance_of"], user_h)) == 400
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 2), encode_ix(discs["approve"], 1, 2, user2_h, 150))],
+        [(prog_pk, pad_metas(state_pk, user_sk, 2), encode_ix(discs["approve"], user2_h, 150))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: approve failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["allowance_of"], 2, user_h, user2_h)) == 150
+    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["allowance_of"], user_h, user2_h)) == 150
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user2_sk],
-        [(prog_pk, pad_metas(state_pk, user2_sk, 2), encode_ix(discs["transfer_from"], 1, 2, user_h, user2_h, 151))],
+        [(prog_pk, pad_metas(state_pk, user2_sk, 2), encode_ix(discs["transfer_from"], user_h, user2_h, 151))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: over-allowance transfer_from expected 10 got {ok}/{code}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user2_sk],
-        [(prog_pk, pad_metas(state_pk, user2_sk, 2), encode_ix(discs["transfer_from"], 1, 2, user_h, user2_h, 150))],
+        [(prog_pk, pad_metas(state_pk, user2_sk, 2), encode_ix(discs["transfer_from"], user_h, user2_h, 150))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: transfer_from failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["balance_of"], 2, user_h)) == 250
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["balance_of"], 2, user2_h)) == 150
+    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["balance_of"], user_h)) == 250
+    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["balance_of"], user2_h)) == 150
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user2_sk],
-        [(prog_pk, pad_metas(state_pk, user2_sk, 2), encode_ix(discs["burn"], 1, 2, 50))],
+        [(prog_pk, pad_metas(state_pk, user2_sk, 2), encode_ix(discs["burn"], 50))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: burn failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["get_supply"], 1)) == 350
+    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["get_supply"])) == 350
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["pause"], 1))],
+        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["pause"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: pause failed: {code} {logs}"
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 2), encode_ix(discs["transfer"], 1, 2, user2_h, 10))],
+        [(prog_pk, pad_metas(state_pk, user_sk, 2), encode_ix(discs["transfer"], user2_h, 10))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: paused transfer expected 10 got {ok}/{code}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["unpause"], 1))],
+        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["unpause"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: unpause failed: {code} {logs}"
@@ -701,6 +806,11 @@ def load_idl_discs(idl_path: str) -> dict:
     return {ix["name"]: ix["discriminant"] for ix in idl["instructions"]}
 
 
+def rec_metas(state_pk, rec_pks, signer_sk, writable=True):
+    """Build metas for Option A non-PDA contracts: acct 0 is state, accts[1..=len] are record pubkeys, last is signer."""
+    return [(state_pk, False, writable)] + [(pk, False, False) for pk in rec_pks] + [(pubkey_bytes(signer_sk), True, False)]
+
+
 def pad_metas(state_pk, primary_sk, count, writable=True):
     """Build `count` account metas: acct 0 is state, acct 1 is primary signer, remaining are fresh dummy non-signers."""
     metas = [(state_pk, False, writable)]
@@ -735,11 +845,15 @@ def test_prod_vault_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk):
     admin_pk = pubkey_bytes(admin_sk)
     user_pk = pubkey_bytes(user_sk)
     admin_h = admin_pk
+    cfg_pk = pubkey_bytes(SigningKey.generate())
+    shares_pk = pubkey_bytes(SigningKey.generate())
+    user_vault_pk = pubkey_bytes(SigningKey.generate())
+    pool_vault_pk = pubkey_bytes(SigningKey.generate())
 
     # Bad init (fee_bps > 1000) -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, 10000, 1001))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk], admin_sk), encode_ix(discs["init"], admin_h, 10000, 1001))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: bad init expected 10 got {ok}/{code}"
@@ -747,7 +861,7 @@ def test_prod_vault_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk):
     # Good init -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, 10000, 200))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk], admin_sk), encode_ix(discs["init"], admin_h, 10000, 200))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: init failed: {code} {logs}"
@@ -755,64 +869,67 @@ def test_prod_vault_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk):
     # Double init -> Custom(5)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, 10000, 200))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk], admin_sk), encode_ix(discs["init"], admin_h, 10000, 200))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 5, f"{label}: double init expected 5 got {ok}/{code}"
 
     # Tiered helper fee views: < 1000 uses 200 bps (2%); >= 1000 uses 100 bps (1%)
-    m1 = [(state_pk, False, False), (admin_pk, True, False)]
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["preview_fee"], 1, 500)) == 10
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["preview_fee"], 1, 2000)) == 20
+    m_cfg = rec_metas(state_pk, [cfg_pk], admin_sk, writable=False)
+    m_shares = rec_metas(state_pk, [shares_pk], admin_sk, writable=False)
+    m_uv = rec_metas(state_pk, [user_vault_pk], admin_sk, writable=False)
+    m_pv = rec_metas(state_pk, [pool_vault_pk], admin_sk, writable=False)
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_cfg, encode_ix(discs["preview_fee"], 500)) == 10
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_cfg, encode_ix(discs["preview_fee"], 2000)) == 20
 
     # set_fee_bps: > 1000 -> 10, unauthorized -> 13, valid -> 0
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["set_fee_bps"], 1, 1001))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk], admin_sk), encode_ix(discs["set_fee_bps"], 1001))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: bad fee_bps expected 10 got {ok}/{code}"
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, [(state_pk, False, True), (user_pk, True, False)], encode_ix(discs["set_fee_bps"], 1, 400))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk], user_sk), encode_ix(discs["set_fee_bps"], 400))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 13, f"{label}: unauth set_fee_bps expected 13 got {ok}/{code}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["set_fee_bps"], 1, 400))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk], admin_sk), encode_ix(discs["set_fee_bps"], 400))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: set_fee_bps failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["preview_fee"], 1, 500)) == 20
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["preview_fee"], 1, 1000)) == 20
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_cfg, encode_ix(discs["preview_fee"], 500)) == 20
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_cfg, encode_ix(discs["preview_fee"], 1000)) == 20
 
-    # pause: unauth -> 13, admin -> 0
+    # pause: unauth -> 13, admin -> 0 (1-byte record-only ix!)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, [(state_pk, False, True), (user_pk, True, False)], encode_ix(discs["pause"], 1))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk], user_sk), encode_ix(discs["pause"]))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 13, f"{label}: unauth pause expected 13 got {ok}/{code}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["pause"], 1))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk], admin_sk), encode_ix(discs["pause"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: pause failed: {code} {logs}"
 
-    # deposit min_accounts check: 2 accounts < 4 -> Custom(1)
+    # deposit min_accounts check: 2 accounts < 5 -> Custom(1)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["deposit"], 1, 2, 3, 4, 100))],
+        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["deposit"], 100))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 1, f"{label}: deposit min_accounts expected 1 got {ok}/{code}"
 
-    # deposit with 4 accounts while paused -> Custom(13) (auth `by user_vault.owner` runs before `requires not cfg.paused`)
+    # deposit with 5 accounts while paused -> Custom(13) (auth `by user_vault.owner` runs before `requires not cfg.paused`)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 4), encode_ix(discs["deposit"], 1, 2, 3, 4, 100))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk, shares_pk, user_vault_pk, pool_vault_pk], user_sk), encode_ix(discs["deposit"], 100))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 13, f"{label}: deposit paused/unfunded expected 13 got {ok}/{code}"
@@ -820,7 +937,7 @@ def test_prod_vault_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk):
     # unpause -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["unpause"], 1))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk], admin_sk), encode_ix(discs["unpause"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: unpause failed: {code} {logs}"
@@ -829,41 +946,41 @@ def test_prod_vault_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk):
     user_h = user_pk
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 2), encode_ix(discs["mint_tokens"], 1, 3, user_h, 2000))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk, user_vault_pk], user_sk), encode_ix(discs["mint_tokens"], user_h, 2000))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 13, f"{label}: unauth mint_tokens expected 13 got {ok}/{code}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["mint_tokens"], 1, 3, user_h, 2000))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk, user_vault_pk], admin_sk), encode_ix(discs["mint_tokens"], user_h, 2000))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: mint_tokens failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 3)) == 2000
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_uv, encode_ix(discs["vault_balance"])) == 2000
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 4), encode_ix(discs["deposit"], 1, 2, 3, 4, 1000))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk, shares_pk, user_vault_pk, pool_vault_pk], user_sk), encode_ix(discs["deposit"], 1000))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: deposit failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["shares_of"], 2, user_h)) == 980
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 3)) == 1000
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 4)) == 1000
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_shares, encode_ix(discs["shares_of"], user_h)) == 980
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_uv, encode_ix(discs["vault_balance"])) == 1000
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_pv, encode_ix(discs["vault_balance"])) == 1000
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 4), encode_ix(discs["withdraw"], 1, 2, 3, 4, 981))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk, shares_pk, user_vault_pk, pool_vault_pk], user_sk), encode_ix(discs["withdraw"], 981))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: over-share withdraw expected 10 got {ok}/{code}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 4), encode_ix(discs["withdraw"], 1, 2, 3, 4, 480))],
+        [(prog_pk, rec_metas(state_pk, [cfg_pk, shares_pk, user_vault_pk, pool_vault_pk], user_sk), encode_ix(discs["withdraw"], 480))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: withdraw failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["shares_of"], 2, user_h)) == 500
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 3)) == 1480
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 4)) == 520
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_shares, encode_ix(discs["shares_of"], user_h)) == 500
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_uv, encode_ix(discs["vault_balance"])) == 1480
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_pv, encode_ix(discs["vault_balance"])) == 520
 
     print(f"[PASS] Live solana-test-validator {label}: 18/18 multi-action, funded transfer & min_accounts checks passed")
 
@@ -878,13 +995,17 @@ def test_prod_escrow_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, ar
     admin_h = admin_pk
     user_h = user_pk
     arbiter_h = arbiter_pk
+    deal_pk = pubkey_bytes(SigningKey.generate())
+    buyer_v_pk = pubkey_bytes(SigningKey.generate())
+    escrow_v_pk = pubkey_bytes(SigningKey.generate())
+    seller_v_pk = pubkey_bytes(SigningKey.generate())
     now = get_cluster_unix_ts()
     deadline = now + 3600
 
     # Bad init (deadline=0) -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, user_h, arbiter_h, 1000, 0))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk], admin_sk), encode_ix(discs["init"], admin_h, user_h, arbiter_h, 1000, 0))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: bad init expected 10 got {ok}/{code}"
@@ -892,7 +1013,7 @@ def test_prod_escrow_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, ar
     # Zero buyer address -> Custom(17)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, b"\x00" * 32, user_h, arbiter_h, 1000, deadline))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk], admin_sk), encode_ix(discs["init"], b"\x00" * 32, user_h, arbiter_h, 1000, deadline))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 17, f"{label}: zero addr init expected 17 got {ok}/{code}"
@@ -900,7 +1021,7 @@ def test_prod_escrow_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, ar
     # Valid init -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, user_h, arbiter_h, 1000, deadline))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk], admin_sk), encode_ix(discs["init"], admin_h, user_h, arbiter_h, 1000, deadline))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: init failed: {code} {logs}"
@@ -908,26 +1029,30 @@ def test_prod_escrow_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, ar
     # Double init -> Custom(5)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, user_h, arbiter_h, 1000, deadline))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk], admin_sk), encode_ix(discs["init"], admin_h, user_h, arbiter_h, 1000, deadline))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 5, f"{label}: double init expected 5 got {ok}/{code}"
 
-    # get_deal_released -> 0
-    assert view_u128(payer_sk, admin_sk, prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(discs["get_deal_released"], 1)) == 0
+    # get_deal_released -> 0 (1-byte record-only view!)
+    m_deal = rec_metas(state_pk, [deal_pk], admin_sk, writable=False)
+    m_bv = rec_metas(state_pk, [buyer_v_pk], admin_sk, writable=False)
+    m_ev = rec_metas(state_pk, [escrow_v_pk], admin_sk, writable=False)
+    m_sv = rec_metas(state_pk, [seller_v_pk], admin_sk, writable=False)
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_deal, encode_ix(discs["get_deal_released"])) == 0
 
-    # release_milestone min_accounts: 2 < 3 -> Custom(1)
+    # release_milestone min_accounts: 2 accounts < 4 -> Custom(1)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["release_milestone"], 1, 2, 3, 100))],
+        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["release_milestone"], 100))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 1, f"{label}: release_milestone min_accounts expected 1 got {ok}/{code}"
 
-    # Unfunded release_milestone (3 accts) -> Custom(10)
+    # Unfunded release_milestone (4 accts) -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 3), encode_ix(discs["release_milestone"], 1, 2, 3, 100))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk, escrow_v_pk, seller_v_pk], admin_sk), encode_ix(discs["release_milestone"], 100))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: unfunded release expected 10 got {ok}/{code}"
@@ -935,7 +1060,7 @@ def test_prod_escrow_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, ar
     # Unfunded raise_dispute -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["raise_dispute"], 1))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk], admin_sk), encode_ix(discs["raise_dispute"]))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: unfunded dispute expected 10 got {ok}/{code}"
@@ -943,7 +1068,7 @@ def test_prod_escrow_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, ar
     # Unfunded fund (buyer_vault.amount == 0 < 1000) -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 3), encode_ix(discs["fund"], 1, 2, 3))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk, buyer_v_pk, escrow_v_pk], admin_sk), encode_ix(discs["fund"]))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: unfunded fund expected 10 got {ok}/{code}"
@@ -951,69 +1076,68 @@ def test_prod_escrow_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, ar
     # resolve_refund unauthorized (buyer instead of arbiter) -> Custom(13); arbiter on unfunded -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 3), encode_ix(discs["resolve_refund"], 1, 2, 3))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk, escrow_v_pk, buyer_v_pk], admin_sk), encode_ix(discs["resolve_refund"]))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 13, f"{label}: unauth resolve_refund expected 13 got {ok}/{code}"
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, arbiter_sk],
-        [(prog_pk, pad_metas(state_pk, arbiter_sk, 3), encode_ix(discs["resolve_refund"], 1, 2, 3))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk, escrow_v_pk, buyer_v_pk], arbiter_sk), encode_ix(discs["resolve_refund"]))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: unfunded resolve_refund expected 10 got {ok}/{code}"
 
     # Funded escrow flow: unauth mint -> 13, arbiter mint 1000 -> buyer fund -> release 400 -> dispute -> resolve_refund 600
-    m1 = [(state_pk, False, False), (admin_pk, True, False)]
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["mint_tokens"], 1, 2, admin_h, 1000))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk, buyer_v_pk], admin_sk), encode_ix(discs["mint_tokens"], admin_h, 1000))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 13, f"{label}: unauth mint_tokens expected 13 got {ok}/{code}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, arbiter_sk],
-        [(prog_pk, pad_metas(state_pk, arbiter_sk, 2), encode_ix(discs["mint_tokens"], 1, 2, admin_h, 1000))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk, buyer_v_pk], arbiter_sk), encode_ix(discs["mint_tokens"], admin_h, 1000))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: mint_tokens failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 2)) == 1000
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_bv, encode_ix(discs["vault_balance"])) == 1000
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 3), encode_ix(discs["fund"], 1, 2, 3))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk, buyer_v_pk, escrow_v_pk], admin_sk), encode_ix(discs["fund"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: fund failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 2)) == 0
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 3)) == 1000
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_bv, encode_ix(discs["vault_balance"])) == 0
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_ev, encode_ix(discs["vault_balance"])) == 1000
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 3), encode_ix(discs["release_milestone"], 1, 3, 4, 400))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk, escrow_v_pk, seller_v_pk], admin_sk), encode_ix(discs["release_milestone"], 400))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: release_milestone failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["get_deal_released"], 1)) == 400
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 3)) == 600
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 4)) == 400
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_deal, encode_ix(discs["get_deal_released"])) == 400
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_ev, encode_ix(discs["vault_balance"])) == 600
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_sv, encode_ix(discs["vault_balance"])) == 400
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["raise_dispute"], 1))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk], admin_sk), encode_ix(discs["raise_dispute"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: raise_dispute failed: {code} {logs}"
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 3), encode_ix(discs["release_milestone"], 1, 3, 4, 100))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk, escrow_v_pk, seller_v_pk], admin_sk), encode_ix(discs["release_milestone"], 100))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: disputed release expected 10 got {ok}/{code}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, arbiter_sk],
-        [(prog_pk, pad_metas(state_pk, arbiter_sk, 3), encode_ix(discs["resolve_refund"], 1, 3, 2))],
+        [(prog_pk, rec_metas(state_pk, [deal_pk, escrow_v_pk, buyer_v_pk], arbiter_sk), encode_ix(discs["resolve_refund"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: resolve_refund failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 3)) == 0
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 2)) == 600
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_ev, encode_ix(discs["vault_balance"])) == 0
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_bv, encode_ix(discs["vault_balance"])) == 600
 
     print(f"[PASS] Live solana-test-validator {label}: 18/18 multi-action, funded transfer & min_accounts checks passed")
 
@@ -1028,11 +1152,13 @@ def test_prod_multisig_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, 
     admin_h = admin_pk
     user_h = user_pk
     user2_h = user2_pk
+    council_pk = pubkey_bytes(SigningKey.generate())
+    prop_pk = pubkey_bytes(SigningKey.generate())
 
     # Bad init (threshold > owner_count) -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, 1, 2, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk], admin_sk), encode_ix(discs["init"], admin_h, 1, 2, 2))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: bad init expected 10 got {ok}/{code}"
@@ -1040,7 +1166,7 @@ def test_prod_multisig_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, 
     # Good init (owner_count=1, threshold=1, delay=2) -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, 1, 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk], admin_sk), encode_ix(discs["init"], admin_h, 1, 1, 2))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: init failed: {code} {logs}"
@@ -1048,7 +1174,7 @@ def test_prod_multisig_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, 
     # Double init -> Custom(5)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, 1, 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk], admin_sk), encode_ix(discs["init"], admin_h, 1, 1, 2))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 5, f"{label}: double init expected 5 got {ok}/{code}"
@@ -1057,67 +1183,68 @@ def test_prod_multisig_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, 
     for owner_h in (user_h, user2_h):
         ok, code, _, logs = build_and_send_tx(
             [payer_sk, admin_sk],
-            [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["add_owner"], 1, owner_h))],
+            [(prog_pk, rec_metas(state_pk, [council_pk], admin_sk), encode_ix(discs["add_owner"], owner_h))],
             fee_payer=payer_sk,
         )
         assert ok, f"{label}: add_owner failed: {code} {logs}"
 
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["set_threshold"], 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk], admin_sk), encode_ix(discs["set_threshold"], 2))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: set_threshold(2) failed: {code} {logs}"
 
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["set_threshold"], 1, 4))],
+        [(prog_pk, rec_metas(state_pk, [council_pk], admin_sk), encode_ix(discs["set_threshold"], 4))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: set_threshold(4) expected 10 got {ok}/{code}"
 
-    # submit_tx min_accounts: 1 account < 2 -> Custom(1)
+    # submit_tx min_accounts: 1 account < 3 -> Custom(1)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk],
-        [(prog_pk, [(state_pk, False, True)], encode_ix(discs["submit_tx"], 1, 2, 1))],
+        [(prog_pk, [(state_pk, False, True)], encode_ix(discs["submit_tx"], 1))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 1, f"{label}: submit_tx min_accounts expected 1 got {ok}/{code}"
 
-    # submit_tx(1, 2, 1) -> 0
+    # submit_tx(1) -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["submit_tx"], 1, 2, 1))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], admin_sk), encode_ix(discs["submit_tx"], 1))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: submit_tx failed: {code} {logs}"
 
-    # approve_tx by admin -> 0; double approve -> 10
+    # approve_tx by admin -> 0 (1-byte record-only ix!); double approve -> 10
+    m_prop = rec_metas(state_pk, [prop_pk], admin_sk, writable=False)
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["approve_tx"], 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], admin_sk), encode_ix(discs["approve_tx"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: approve_tx failed: {code} {logs}"
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["approve_tx"], 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], admin_sk), encode_ix(discs["approve_tx"]))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: double approve expected 10 got {ok}/{code}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(discs["get_approvals"], 2)) == 1
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_prop, encode_ix(discs["get_approvals"])) == 1
 
     # revoke_tx -> 0, get_approvals -> 0, approve_tx -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["revoke_tx"], 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], admin_sk), encode_ix(discs["revoke_tx"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: revoke_tx failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(discs["get_approvals"], 2)) == 0
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_prop, encode_ix(discs["get_approvals"])) == 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["approve_tx"], 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], admin_sk), encode_ix(discs["approve_tx"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: re-approve failed: {code} {logs}"
@@ -1126,7 +1253,7 @@ def test_prod_multisig_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, 
     now = get_cluster_unix_ts()
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["queue_tx"], 1, 2, now + 10))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], admin_sk), encode_ix(discs["queue_tx"], now + 10))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: queue 1/2 expected 10 got {ok}/{code}"
@@ -1134,16 +1261,16 @@ def test_prod_multisig_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, 
     # Second owner approves -> 2/2
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, [(state_pk, False, True), (user_pk, True, False)], encode_ix(discs["approve_tx"], 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], user_sk), encode_ix(discs["approve_tx"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: second approve failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(discs["get_approvals"], 2)) == 2
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_prop, encode_ix(discs["get_approvals"])) == 2
 
     # queue_tx with eta < now + delay -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["queue_tx"], 1, 2, max(0, now - 10)))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], admin_sk), encode_ix(discs["queue_tx"], max(0, now - 10)))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: short ETA queue expected 10 got {ok}/{code}"
@@ -1152,7 +1279,7 @@ def test_prod_multisig_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, 
     eta = get_cluster_unix_ts() + 5
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["queue_tx"], 1, 2, eta))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], admin_sk), encode_ix(discs["queue_tx"], eta))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: queue_tx failed: {code} {logs}"
@@ -1160,7 +1287,7 @@ def test_prod_multisig_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, 
     # execute_tx before ETA -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user2_sk],
-        [(prog_pk, [(state_pk, False, True), (user2_pk, True, False)], encode_ix(discs["execute_tx"], 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], user2_sk), encode_ix(discs["execute_tx"]))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: pre-ETA execute expected 10 got {ok}/{code}"
@@ -1172,7 +1299,7 @@ def test_prod_multisig_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, 
         time.sleep(0.5)
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user2_sk],
-        [(prog_pk, [(state_pk, False, True), (user2_pk, True, False)], encode_ix(discs["execute_tx"], 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], user2_sk), encode_ix(discs["execute_tx"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: post-ETA execute failed: {code} {logs}"
@@ -1180,7 +1307,7 @@ def test_prod_multisig_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, 
     # Double execute -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["execute_tx"], 1, 2))],
+        [(prog_pk, rec_metas(state_pk, [council_pk, prop_pk], admin_sk), encode_ix(discs["execute_tx"]))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: double execute expected 10 got {ok}/{code}"
@@ -1195,11 +1322,16 @@ def test_prod_amm_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk):
     admin_pk = pubkey_bytes(admin_sk)
     user_pk = pubkey_bytes(user_sk)
     admin_h = admin_pk
+    pool_pk = pubkey_bytes(SigningKey.generate())
+    ua_pk = pubkey_bytes(SigningKey.generate())
+    ub_pk = pubkey_bytes(SigningKey.generate())
+    pa_pk = pubkey_bytes(SigningKey.generate())
+    pb_pk = pubkey_bytes(SigningKey.generate())
 
     # Bad init (fee_bps > 500) -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, 501))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk], admin_sk), encode_ix(discs["init"], admin_h, 501))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: bad init expected 10 got {ok}/{code}"
@@ -1207,7 +1339,7 @@ def test_prod_amm_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk):
     # Good init -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, 30))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk], admin_sk), encode_ix(discs["init"], admin_h, 30))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: init failed: {code} {logs}"
@@ -1215,56 +1347,58 @@ def test_prod_amm_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk):
     # Double init -> Custom(5)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, 30))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk], admin_sk), encode_ix(discs["init"], admin_h, 30))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 5, f"{label}: double init expected 5 got {ok}/{code}"
 
     # Multi-block if/else view CFG on empty pool
-    m1 = [(state_pk, False, False), (admin_pk, True, False)]
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["quote_a_for_b"], 1, 100)) == 0
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["lp_of"], 1, admin_h)) == 0
+    m_pool = rec_metas(state_pk, [pool_pk], admin_sk, writable=False)
+    m_pa = rec_metas(state_pk, [pa_pk], admin_sk, writable=False)
+    m_pb = rec_metas(state_pk, [pb_pk], admin_sk, writable=False)
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_pool, encode_ix(discs["quote_a_for_b"], 100)) == 0
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_pool, encode_ix(discs["lp_of"], admin_h)) == 0
 
-    # pause unauthorized -> 13; admin pause & unpause -> 0
+    # pause unauthorized -> 13; admin pause & unpause -> 0 (1-byte record-only ix!)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, [(state_pk, False, True), (user_pk, True, False)], encode_ix(discs["pause"], 1))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk], user_sk), encode_ix(discs["pause"]))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 13, f"{label}: unauth pause expected 13 got {ok}/{code}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["pause"], 1))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk], admin_sk), encode_ix(discs["pause"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: pause failed: {code} {logs}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["unpause"], 1))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk], admin_sk), encode_ix(discs["unpause"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: unpause failed: {code} {logs}"
 
-    # swap_a_for_b min_accounts: 2 < 5 -> Custom(1)
+    # swap_a_for_b min_accounts: 2 < 6 -> Custom(1)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["swap_a_for_b"], 1, 2, 3, 4, 5, 10, 1))],
+        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["swap_a_for_b"], 10, 1))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 1, f"{label}: swap min_accounts expected 1 got {ok}/{code}"
 
-    # swap_a_for_b on empty pool with 5 accounts -> Custom(10)
+    # swap_a_for_b on empty pool with 6 accounts -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 5), encode_ix(discs["swap_a_for_b"], 1, 2, 3, 4, 5, 10, 1))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk, ua_pk, ub_pk, pa_pk, pb_pk], admin_sk), encode_ix(discs["swap_a_for_b"], 10, 1))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: empty pool swap expected 10 got {ok}/{code}"
 
-    # add_liquidity on unfunded user_a with 5 accounts -> Custom(10)
+    # add_liquidity on unfunded user_a with 6 accounts -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 5), encode_ix(discs["add_liquidity"], 1, 2, 3, 4, 5, 100, 100))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk, ua_pk, ub_pk, pa_pk, pb_pk], admin_sk), encode_ix(discs["add_liquidity"], 100, 100))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: unfunded add_liquidity expected 10 got {ok}/{code}"
@@ -1273,55 +1407,55 @@ def test_prod_amm_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk):
     user_h = user_pk
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 2), encode_ix(discs["mint_tokens"], 1, 2, user_h, 2000))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk, ua_pk], user_sk), encode_ix(discs["mint_tokens"], user_h, 2000))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 13, f"{label}: unauth mint_tokens expected 13 got {ok}/{code}"
-    for vid in (2, 3):
+    for vpk in (ua_pk, ub_pk):
         ok, code, _, logs = build_and_send_tx(
             [payer_sk, admin_sk],
-            [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["mint_tokens"], 1, vid, user_h, 2000))],
+            [(prog_pk, rec_metas(state_pk, [pool_pk, vpk], admin_sk), encode_ix(discs["mint_tokens"], user_h, 2000))],
             fee_payer=payer_sk,
         )
-        assert ok, f"{label}: mint_tokens({vid}) failed: {code} {logs}"
+        assert ok, f"{label}: mint_tokens failed: {code} {logs}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 5), encode_ix(discs["add_liquidity"], 1, 2, 3, 4, 5, 1000, 1000))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk, ua_pk, ub_pk, pa_pk, pb_pk], user_sk), encode_ix(discs["add_liquidity"], 1000, 1000))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: add_liquidity failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["lp_of"], 1, user_h)) == 2000
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 4)) == 1000
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 5)) == 1000
-    q = view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["quote_a_for_b"], 1, 100))
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_pool, encode_ix(discs["lp_of"], user_h)) == 2000
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_pa, encode_ix(discs["vault_balance"])) == 1000
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_pb, encode_ix(discs["vault_balance"])) == 1000
+    q = view_u128(payer_sk, admin_sk, prog_pk, m_pool, encode_ix(discs["quote_a_for_b"], 100))
     assert q > 0, f"{label}: expected positive quote, got {q}"
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 5), encode_ix(discs["swap_a_for_b"], 1, 2, 3, 4, 5, 100, q + 1))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk, ua_pk, ub_pk, pa_pk, pb_pk], user_sk), encode_ix(discs["swap_a_for_b"], 100, q + 1))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 12, f"{label}: slippage swap expected 12 got {ok}/{code}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 5), encode_ix(discs["swap_a_for_b"], 1, 2, 3, 4, 5, 100, q))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk, ua_pk, ub_pk, pa_pk, pb_pk], user_sk), encode_ix(discs["swap_a_for_b"], 100, q))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: swap_a_for_b failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 4)) == 1100
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["vault_balance"], 5)) == 1000 - q
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_pa, encode_ix(discs["vault_balance"])) == 1100
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_pb, encode_ix(discs["vault_balance"])) == 1000 - q
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 5), encode_ix(discs["swap_b_for_a"], 1, 2, 3, 4, 5, 50, 1))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk, ua_pk, ub_pk, pa_pk, pb_pk], user_sk), encode_ix(discs["swap_b_for_a"], 50, 1))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: swap_b_for_a failed: {code} {logs}"
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, pad_metas(state_pk, user_sk, 5), encode_ix(discs["remove_liquidity"], 1, 2, 3, 4, 5, 1000))],
+        [(prog_pk, rec_metas(state_pk, [pool_pk, ua_pk, ub_pk, pa_pk, pb_pk], user_sk), encode_ix(discs["remove_liquidity"], 1000))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: remove_liquidity failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, m1, encode_ix(discs["lp_of"], 1, user_h)) == 1000
+    assert view_u128(payer_sk, admin_sk, prog_pk, m_pool, encode_ix(discs["lp_of"], user_h)) == 1000
 
     print(f"[PASS] Live solana-test-validator {label}: 18/18 multi-action, funded transfer & min_accounts checks passed")
 
@@ -1335,19 +1469,24 @@ def test_all_features_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, p
     user_pk = pubkey_bytes(user_sk)
     admin_h = admin_pk
     user_h = user_pk
+    v1_pk = pubkey_bytes(SigningKey.generate())
+    v2_pk = pubkey_bytes(SigningKey.generate())
+    sub_pk = pubkey_bytes(SigningKey.generate())
+    item_pk = pubkey_bytes(SigningKey.generate())
+    dict_pk = pubkey_bytes(SigningKey.generate())
 
     # Bogus non-PDA account MUST be rejected with Custom(19) (Config seed ["config", admin])
     ok_bad, code_bad, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(bogus_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, user_h, 1000))],
+        [(prog_pk, [(bogus_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], admin_h, user_h, 1000))],
         fee_payer=payer_sk,
     )
     assert not ok_bad and code_bad == 19, f"{label}: expected Custom(19) on bogus Config PDA, got ok={ok_bad} code={code_bad}"
 
-    # Init(config=1, admin, keeper=user, limit=1000) -> 0
+    # Init(config, admin, keeper=user, limit=1000) -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], 1, admin_h, user_h, 1000))],
+        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["init"], admin_h, user_h, 1000))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: init failed: {code} {logs}"
@@ -1355,71 +1494,71 @@ def test_all_features_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, p
     # 1. Funded multi-instance TokenBalance resource lifecycle: set owner -> mint -> transfer -> burn -> view
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["test_set_resource_owner"], 10, admin_h))],
+        [(prog_pk, rec_metas(state_pk, [v1_pk], admin_sk), encode_ix(discs["test_set_resource_owner"], admin_h))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: test_set_resource_owner failed: {code} {logs}"
 
-    # deposit_tokens(cfg=1, vault=10, amount=500) -> mint 500
+    # deposit_tokens(cfg=pda_state_pk, vault=v1_pk, amount=500) -> mint 500
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["deposit_tokens"], 1, 10, 500))],
+        [(prog_pk, [(state_pk, False, True), (v1_pk, False, False), (admin_pk, True, False)], encode_ix(discs["deposit_tokens"], 500))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: deposit_tokens failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(discs["get_total"], 1)) == 500
+    assert view_u128(payer_sk, admin_sk, prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(discs["get_total"])) == 500
 
     # transfer_tokens min_accounts check: 2 < 3 -> Custom(1)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["transfer_tokens"], 1, 10, 20, 200))],
+        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["transfer_tokens"], 200))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 1, f"{label}: transfer_tokens min_accounts expected 1 got {ok}/{code}"
 
-    # transfer_tokens(cfg=1, src=10, dst=20, amount=200) -> 0
+    # transfer_tokens(cfg=pda_state_pk, src=v1_pk, dst=v2_pk, amount=200) -> 0
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 3), encode_ix(discs["transfer_tokens"], 1, 10, 20, 200))],
+        [(prog_pk, [(state_pk, False, True), (v1_pk, False, False), (v2_pk, False, False), (admin_pk, True, False)], encode_ix(discs["transfer_tokens"], 200))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: transfer_tokens failed: {code} {logs}"
 
-    # transfer_tokens over balance (301 > 300 remaining in src=10) -> Custom(10)
+    # transfer_tokens over balance (301 > 300 remaining in src=v1_pk) -> Custom(10)
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 3), encode_ix(discs["transfer_tokens"], 1, 10, 20, 301))],
+        [(prog_pk, [(state_pk, False, True), (v1_pk, False, False), (v2_pk, False, False), (admin_pk, True, False)], encode_ix(discs["transfer_tokens"], 301))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 10, f"{label}: over-balance transfer expected 10 got {ok}/{code}"
 
-    # burn_tokens(cfg=1, vault=10, amount=100) -> 0, get_total == 400
+    # burn_tokens(cfg=pda_state_pk, vault=v1_pk, amount=100) -> 0, get_total == 400
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, pad_metas(state_pk, admin_sk, 2), encode_ix(discs["burn_tokens"], 1, 10, 100))],
+        [(prog_pk, [(state_pk, False, True), (v1_pk, False, False), (admin_pk, True, False)], encode_ix(discs["burn_tokens"], 100))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: burn_tokens failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(discs["get_total"], 1)) == 400
+    assert view_u128(payer_sk, admin_sk, prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(discs["get_total"])) == 400
 
     # 2. Automated keeper Clock sysvar Custom(16) interval guard
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["test_set_sub"], 5, user_h, 30, 1))],
+        [(prog_pk, rec_metas(state_pk, [sub_pk], admin_sk), encode_ix(discs["test_set_sub"], user_h, 30, 1))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: test_set_sub failed: {code} {logs}"
 
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, [(state_pk, False, True), (user_pk, True, False)], encode_ix(discs["test_automated"], 5))],
+        [(prog_pk, rec_metas(state_pk, [sub_pk], user_sk), encode_ix(discs["test_automated"]))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: first test_automated failed: {code} {logs}"
 
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, user_sk],
-        [(prog_pk, [(state_pk, False, True), (user_pk, True, False)], encode_ix(discs["test_automated"], 5))],
+        [(prog_pk, rec_metas(state_pk, [sub_pk], user_sk), encode_ix(discs["test_automated"]))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 16, f"{label}: repeat test_automated expected 16 got {ok}/{code}"
@@ -1427,13 +1566,13 @@ def test_all_features_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, p
     # 3. Create / destroy & double-destroy guard (Custom(12))
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["test_lifecycle_and_call"], 77, 1))],
+        [(prog_pk, rec_metas(state_pk, [item_pk], admin_sk), encode_ix(discs["test_lifecycle_and_call"], 1))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: test_lifecycle_and_call failed: {code} {logs}"
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["test_lifecycle_and_call"], 77, 1))],
+        [(prog_pk, rec_metas(state_pk, [item_pk], admin_sk), encode_ix(discs["test_lifecycle_and_call"], 1))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 12, f"{label}: double destroy expected 12 got {ok}/{code}"
@@ -1441,17 +1580,17 @@ def test_all_features_live(label, prog_pk, discs, payer_sk, admin_sk, user_sk, p
     # 4. Dict / Array storage & view returnData
     ok, code, _, logs = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["test_dicts_and_arrays"], 9, user_h, 2, 777))],
+        [(prog_pk, rec_metas(state_pk, [dict_pk], admin_sk), encode_ix(discs["test_dicts_and_arrays"], user_h, 2, 777))],
         fee_payer=payer_sk,
     )
     assert ok, f"{label}: test_dicts_and_arrays failed: {code} {logs}"
-    assert view_u128(payer_sk, admin_sk, prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(discs["get_score"], 9, user_h)) == 777
-    assert view_u128(payer_sk, admin_sk, prog_pk, [(state_pk, False, False), (admin_pk, True, False)], encode_ix(discs["get_slot"], 9, 2)) == 777
+    assert view_u128(payer_sk, admin_sk, prog_pk, rec_metas(state_pk, [dict_pk], admin_sk, writable=False), encode_ix(discs["get_score"], user_h)) == 777
+    assert view_u128(payer_sk, admin_sk, prog_pk, rec_metas(state_pk, [dict_pk], admin_sk, writable=False), encode_ix(discs["get_slot"], 2)) == 777
 
     # 5. Typed parameter range check (u8 = 256 -> Custom(9))
     ok, code, _, _ = build_and_send_tx(
         [payer_sk, admin_sk],
-        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["test_small_ints"], 1, 256, 1, 1, 1))],
+        [(prog_pk, [(state_pk, False, True), (admin_pk, True, False)], encode_ix(discs["test_small_ints"], 256, 1, 1, 1))],
         fee_payer=payer_sk,
     )
     assert not ok and code == 9, f"{label}: u8 overflow arg expected 9 got {ok}/{code}"
@@ -1590,6 +1729,14 @@ def main():
 
         pid_tok_rs = deploy_so(rs_sos["prod_token"], payer_kp)
         test_prod_token_live("ProdToken (.rs .so)", pid_tok_rs, tok_discs, payer_sk, admin_sk, user_sk, user2_sk)
+
+        # Live multi-action Web3Dao execution on Agave 4.4.2 (.ll AND .rs)
+        dao_discs = load_idl_discs(os.path.join(work_dir, "dao", f"{stem_of['dao']}.idl.json"))
+        dao_gov_sk = SigningKey.generate()
+        dao_guardian_sk = SigningKey.generate()
+        dao_timelock_sk = SigningKey.generate()
+        test_web3dao_live("Web3Dao (.ll .so)", ll_pids["dao"], dao_discs, payer_sk, admin_sk, dao_gov_sk, dao_guardian_sk, dao_timelock_sk, user_sk)
+        test_web3dao_live("Web3Dao (.rs .so)", rs_pids["dao"], dao_discs, payer_sk, admin_sk, dao_gov_sk, dao_guardian_sk, dao_timelock_sk, user_sk)
 
         # Live multi-action, Clock sysvar, view returnData & min_accounts parity checks on remaining 4 production contracts (.ll AND .rs)
         arbiter_sk = SigningKey.generate()

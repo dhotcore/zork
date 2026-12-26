@@ -1160,6 +1160,71 @@ contract MetaWarn
         warns.iter().any(|d| d.code == "W0202" && d.severity == zork_diagnostics::Severity::Warning),
         "expected W0202 warning for @attr decorator, got: {warns:?}"
     );
+    assert!(
+        warns.iter().any(|d| d.code == "W0203" && d.severity == zork_diagnostics::Severity::Warning),
+        "expected W0203 warning for per-record automated when condition, got: {warns:?}"
+    );
+
+    // Singleton entity in `automated ... when` must NOT trigger W0203
+    let singleton_src = r#"
+contract SingletonAuto
+  singleton entity Cfg
+    interval: u64
+    active: Bool
+  action tick(cfg: mut Cfg)
+    by anyone
+    automated every cfg.interval when cfg.active
+    does
+      return
+"#;
+    let s_prog = parse_source(singleton_src).expect("parse singleton ok");
+    let s_warns = check_metadata_warnings(&s_prog);
+    assert!(
+        !s_warns.iter().any(|d| d.code == "W0203"),
+        "singleton automated when must not emit W0203, got: {s_warns:?}"
+    );
+
+    // External call return binding and ETH value forwarding parse + lower cleanly
+    let ext_src = r#"
+contract ExtCaller
+  singleton entity State
+    last_bal: u256 = 0
+  payable action forward_and_read(vault: Address, token: Address, user: Address) -> u256
+    by caller
+    does
+      call vault::deposit(user) value msg_value
+      let bal = call token::balanceOf(user)
+      return bal
+"#;
+    let ext_prog = parse_source(ext_src).expect("parse ext call ok");
+    check_program(&ext_prog).expect("check ext call ok");
+    let ext_mir = lower_contract_to_mir(&ext_prog.contracts[0]);
+    let ext_fn = ext_mir.functions.iter().find(|f| f.name == "forward_and_read").unwrap();
+    let ext_stmts: Vec<&MirStmt> = ext_fn.blocks.iter().flat_map(|b| b.stmts.iter()).collect();
+    assert!(
+        ext_stmts.iter().any(|s| matches!(
+            s,
+            MirStmt::ExternalCall {
+                target,
+                ret_dst: None,
+                eth_value: Some(MirValue::Local(v)),
+                ..
+            } if target == "vault::deposit" && v == "msg_value"
+        )),
+        "expected vault::deposit with eth_value = MsgValue, got: {ext_stmts:?}"
+    );
+    assert!(
+        ext_stmts.iter().any(|s| matches!(
+            s,
+            MirStmt::ExternalCall {
+                target,
+                ret_dst: Some(dst),
+                eth_value: None,
+                ..
+            } if target == "token::balanceOf" && dst == "bal"
+        )),
+        "expected token::balanceOf with ret_dst = Some(bal), got: {ext_stmts:?}"
+    );
 
     let mir = lower_contract_to_mir(&prog.contracts[0]);
     assert_eq!(mir.errors.len(), 2);

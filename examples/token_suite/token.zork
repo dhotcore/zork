@@ -28,7 +28,7 @@ contract FullToken
     owner: Address
     amount: Amount<u128, decimals: 6>
 
-  entity FullTokenConfig
+  singleton entity FullTokenConfig
     owner: Address
     pending_owner: Address
     guardian: Address
@@ -42,7 +42,7 @@ contract FullToken
     current_snap: u64 = 0
     paused: Bool = false
 
-  entity TokenLedger
+  singleton entity TokenLedger
     balances: Dict<Address, Amount<u128, decimals: 6>>
     allowances: Dict<Address, Dict<Address, Amount<u128, decimals: 6>>>
     nonces: Dict<Address, u64>

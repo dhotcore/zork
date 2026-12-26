@@ -137,7 +137,7 @@ def test_variant(name, bytecode_hex):
             print(f"  [FAIL] {name}: {label} {detail}")
 
     # 1. Deploy with max_supply=0 or zero addresses must revert
-    bad_ctor = abi_encode("f(bytes32,address,address,address,uint128)", CFG_ID, OWNER[0], GUARDIAN[0], TREASURY[0], 0)
+    bad_ctor = abi_encode("f(address,address,address,uint128)", OWNER[0], GUARDIAN[0], TREASURY[0], 0)
     bad_addr, _ = deploy_hex(bytecode_hex, bad_ctor)
     check("deploy max_supply=0 reverts", bad_addr is None)
     for label, ow, gu, tr in [
@@ -145,102 +145,102 @@ def test_variant(name, bytecode_hex):
         ("guardian=0", OWNER[0], ZERO_ADDR, TREASURY[0]),
         ("treasury=0", OWNER[0], GUARDIAN[0], ZERO_ADDR),
     ]:
-        bc = abi_encode("f(bytes32,address,address,address,uint128)", CFG_ID, ow, gu, tr, 1_000_000)
+        bc = abi_encode("f(address,address,address,uint128)", ow, gu, tr, 1_000_000)
         ba, _ = deploy_hex(bytecode_hex, bc)
         check(f"deploy {label} reverts", ba is None)
 
     # 2. Valid deploy
-    good_ctor = abi_encode("f(bytes32,address,address,address,uint128)", CFG_ID, OWNER[0], GUARDIAN[0], TREASURY[0], 1_000_000)
+    good_ctor = abi_encode("f(address,address,address,uint128)", OWNER[0], GUARDIAN[0], TREASURY[0], 1_000_000)
     addr, err = deploy_hex(bytecode_hex, good_ctor)
     check("deploy valid succeeds", addr is not None, err or "")
     if not addr:
         return passed, failed
 
     # 3. Initial state views
-    check("init supply == 0", call_u(addr, "get_supply(bytes32)(uint128)", [CFG_ID]) == 0)
-    check("init max_supply == 1_000_000", call_u(addr, "get_max_supply(bytes32)(uint128)", [CFG_ID]) == 1_000_000)
-    check("init is_paused == false", call_u(addr, "is_paused(bytes32)(bool)", [CFG_ID]) == 0)
+    check("init supply == 0", call_u(addr, "get_supply()(uint128)", []) == 0)
+    check("init max_supply == 1_000_000", call_u(addr, "get_max_supply()(uint128)", []) == 1_000_000)
+    check("init is_paused == false", call_u(addr, "is_paused()(bool)", []) == 0)
 
     # 4. Mint security & cap
-    ok, _ = send_tx(addr, "mint(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, ALICE[0], 100], sender=ATTACKER)
+    ok, _ = send_tx(addr, "mint(address,uint128)", [ALICE[0], 100], sender=ATTACKER)
     check("mint by attacker reverts", not ok)
 
-    ok, _ = send_tx(addr, "mint(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, ALICE[0], 1_000_001], sender=OWNER)
+    ok, _ = send_tx(addr, "mint(address,uint128)", [ALICE[0], 1_000_001], sender=OWNER)
     check("mint over max_supply reverts", not ok)
 
-    ok, _ = send_tx(addr, "mint(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, ZERO_ADDR, 100], sender=OWNER)
+    ok, _ = send_tx(addr, "mint(address,uint128)", [ZERO_ADDR, 100], sender=OWNER)
     check("mint to zero address reverts", not ok)
 
-    ok, err = send_tx(addr, "mint(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, ALICE[0], 500_000], sender=OWNER)
+    ok, err = send_tx(addr, "mint(address,uint128)", [ALICE[0], 500_000], sender=OWNER)
     check("mint 500_000 to ALICE succeeds", ok, err)
-    check("ALICE balance == 500_000", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, ALICE[0]]) == 500_000)
-    check("supply == 500_000", call_u(addr, "get_supply(bytes32)(uint128)", [CFG_ID]) == 500_000)
-    check("ALICE votes == 500_000", call_u(addr, "get_votes(bytes32,address)(uint128)", [LEDGER_ID, ALICE[0]]) == 500_000)
+    check("ALICE balance == 500_000", call_u(addr, "balance_of(address)(uint128)", [ALICE[0]]) == 500_000)
+    check("supply == 500_000", call_u(addr, "get_supply()(uint128)", []) == 500_000)
+    check("ALICE votes == 500_000", call_u(addr, "get_votes(address)(uint128)", [ALICE[0]]) == 500_000)
 
     # 5. Role-based minting
-    ok, _ = send_tx(addr, "role_mint(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 100], sender=MINTER)
+    ok, _ = send_tx(addr, "role_mint(address,uint128)", [BOB[0], 100], sender=MINTER)
     check("role_mint before add_minter reverts", not ok)
 
-    ok, err = send_tx(addr, "add_minter(bytes32,bytes32,address)", [CFG_ID, LEDGER_ID, MINTER[0]], sender=OWNER)
+    ok, err = send_tx(addr, "add_minter(address)", [MINTER[0]], sender=OWNER)
     check("add_minter succeeds", ok, err)
-    check("is_minter == true", call_u(addr, "is_minter(bytes32,address)(bool)", [LEDGER_ID, MINTER[0]]) == 1)
+    check("is_minter == true", call_u(addr, "is_minter(address)(bool)", [MINTER[0]]) == 1)
 
-    ok, err = send_tx(addr, "role_mint(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 200_000], sender=MINTER)
+    ok, err = send_tx(addr, "role_mint(address,uint128)", [BOB[0], 200_000], sender=MINTER)
     check("role_mint 200_000 to BOB succeeds", ok, err)
-    check("BOB balance == 200_000", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, BOB[0]]) == 200_000)
-    check("supply == 700_000", call_u(addr, "get_supply(bytes32)(uint128)", [CFG_ID]) == 700_000)
+    check("BOB balance == 200_000", call_u(addr, "balance_of(address)(uint128)", [BOB[0]]) == 200_000)
+    check("supply == 700_000", call_u(addr, "get_supply()(uint128)", []) == 700_000)
 
-    ok, err = send_tx(addr, "remove_minter(bytes32,bytes32,address)", [CFG_ID, LEDGER_ID, MINTER[0]], sender=OWNER)
+    ok, err = send_tx(addr, "remove_minter(address)", [MINTER[0]], sender=OWNER)
     check("remove_minter succeeds", ok, err)
-    ok, _ = send_tx(addr, "role_mint(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 100], sender=MINTER)
+    ok, _ = send_tx(addr, "role_mint(address,uint128)", [BOB[0], 100], sender=MINTER)
     check("role_mint after remove_minter reverts", not ok)
 
     # 6. Core ERC20 transfer + approve + increase/decrease + transfer_from
-    ok, _ = send_tx(addr, "transfer(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 600_000], sender=ALICE)
+    ok, _ = send_tx(addr, "transfer(address,uint128)", [BOB[0], 600_000], sender=ALICE)
     check("transfer over balance reverts", not ok)
 
-    ok, err = send_tx(addr, "transfer(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 100_000], sender=ALICE)
+    ok, err = send_tx(addr, "transfer(address,uint128)", [BOB[0], 100_000], sender=ALICE)
     check("transfer 100_000 ALICE->BOB succeeds", ok, err)
-    check("ALICE == 400_000", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, ALICE[0]]) == 400_000)
-    check("BOB == 300_000", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, BOB[0]]) == 300_000)
+    check("ALICE == 400_000", call_u(addr, "balance_of(address)(uint128)", [ALICE[0]]) == 400_000)
+    check("BOB == 300_000", call_u(addr, "balance_of(address)(uint128)", [BOB[0]]) == 300_000)
 
-    ok, err = send_tx(addr, "approve(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, MINTER[0], 50_000], sender=ALICE)
+    ok, err = send_tx(addr, "approve(address,uint128)", [MINTER[0], 50_000], sender=ALICE)
     check("approve 50_000 succeeds", ok, err)
-    ok, err = send_tx(addr, "increase_allowance(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, MINTER[0], 10_000], sender=ALICE)
+    ok, err = send_tx(addr, "increase_allowance(address,uint128)", [MINTER[0], 10_000], sender=ALICE)
     check("increase_allowance +10_000 succeeds", ok, err)
-    ok, err = send_tx(addr, "decrease_allowance(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, MINTER[0], 20_000], sender=ALICE)
+    ok, err = send_tx(addr, "decrease_allowance(address,uint128)", [MINTER[0], 20_000], sender=ALICE)
     check("decrease_allowance -20_000 succeeds", ok, err)
-    check("allowance == 40_000", call_u(addr, "allowance_of(bytes32,address,address)(uint128)", [LEDGER_ID, ALICE[0], MINTER[0]]) == 40_000)
+    check("allowance == 40_000", call_u(addr, "allowance_of(address,address)(uint128)", [ALICE[0], MINTER[0]]) == 40_000)
 
-    ok, _ = send_tx(addr, "transfer_from(bytes32,bytes32,address,address,uint128)", [CFG_ID, LEDGER_ID, ALICE[0], BOB[0], 50_000], sender=MINTER)
+    ok, _ = send_tx(addr, "transfer_from(address,address,uint128)", [ALICE[0], BOB[0], 50_000], sender=MINTER)
     check("transfer_from over allowance reverts", not ok)
 
-    ok, err = send_tx(addr, "transfer_from(bytes32,bytes32,address,address,uint128)", [CFG_ID, LEDGER_ID, ALICE[0], BOB[0], 25_000], sender=MINTER)
+    ok, err = send_tx(addr, "transfer_from(address,address,uint128)", [ALICE[0], BOB[0], 25_000], sender=MINTER)
     check("transfer_from 25_000 succeeds", ok, err)
-    check("allowance == 15_000", call_u(addr, "allowance_of(bytes32,address,address)(uint128)", [LEDGER_ID, ALICE[0], MINTER[0]]) == 15_000)
-    check("ALICE == 375_000", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, ALICE[0]]) == 375_000)
-    check("BOB == 325_000", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, BOB[0]]) == 325_000)
+    check("allowance == 15_000", call_u(addr, "allowance_of(address,address)(uint128)", [ALICE[0], MINTER[0]]) == 15_000)
+    check("ALICE == 375_000", call_u(addr, "balance_of(address)(uint128)", [ALICE[0]]) == 375_000)
+    check("BOB == 325_000", call_u(addr, "balance_of(address)(uint128)", [BOB[0]]) == 325_000)
 
     # 7. Burn & burn_from
-    ok, err = send_tx(addr, "burn(bytes32,bytes32,uint128)", [CFG_ID, LEDGER_ID, 25_000], sender=BOB)
+    ok, err = send_tx(addr, "burn(uint128)", [25_000], sender=BOB)
     check("burn 25_000 by BOB succeeds", ok, err)
-    check("BOB == 300_000", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, BOB[0]]) == 300_000)
-    check("total_burned == 25_000", call_u(addr, "get_burned(bytes32)(uint128)", [CFG_ID]) == 25_000)
-    check("supply == 675_000", call_u(addr, "get_supply(bytes32)(uint128)", [CFG_ID]) == 675_000)
+    check("BOB == 300_000", call_u(addr, "balance_of(address)(uint128)", [BOB[0]]) == 300_000)
+    check("total_burned == 25_000", call_u(addr, "get_burned()(uint128)", []) == 25_000)
+    check("supply == 675_000", call_u(addr, "get_supply()(uint128)", []) == 675_000)
 
-    ok, err = send_tx(addr, "burn_from(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, ALICE[0], 5_000], sender=MINTER)
+    ok, err = send_tx(addr, "burn_from(address,uint128)", [ALICE[0], 5_000], sender=MINTER)
     check("burn_from 5_000 succeeds", ok, err)
-    check("ALICE == 370_000", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, ALICE[0]]) == 370_000)
-    check("total_burned == 30_000", call_u(addr, "get_burned(bytes32)(uint128)", [CFG_ID]) == 30_000)
-    check("supply == 670_000", call_u(addr, "get_supply(bytes32)(uint128)", [CFG_ID]) == 670_000)
+    check("ALICE == 370_000", call_u(addr, "balance_of(address)(uint128)", [ALICE[0]]) == 370_000)
+    check("total_burned == 30_000", call_u(addr, "get_burned()(uint128)", []) == 30_000)
+    check("supply == 670_000", call_u(addr, "get_supply()(uint128)", []) == 670_000)
 
     # 8. Taxable transfer (100 bps fee = 1%, 50 bps burn = 0.5%)
-    ok, _ = send_tx(addr, "set_fees(bytes32,uint128,uint128)", [CFG_ID, 1001, 50], sender=OWNER)
+    ok, _ = send_tx(addr, "set_fees(uint128,uint128)", [1001, 50], sender=OWNER)
     check("set_fees transfer_bps > 1000 reverts", not ok)
-    ok, _ = send_tx(addr, "set_fees(bytes32,uint128,uint128)", [CFG_ID, 100, 501], sender=OWNER)
+    ok, _ = send_tx(addr, "set_fees(uint128,uint128)", [100, 501], sender=OWNER)
     check("set_fees burn_bps > 500 reverts", not ok)
 
-    ok, receipt, err = send_tx_receipt(addr, "taxed_transfer(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 100_000], sender=ALICE)
+    ok, receipt, err = send_tx_receipt(addr, "taxed_transfer(address,uint128)", [BOB[0], 100_000], sender=ALICE)
     check("taxed_transfer 100_000 succeeds", ok, err)
     # Verify emitted TaxedTransfer(from, to, net, fee, burned) event payload == (98500, 1000, 500)
     ev_data = receipt["logs"][0]["data"][2:] if receipt and receipt.get("logs") else ""
@@ -251,149 +251,149 @@ def test_variant(name, bytecode_hex):
     check("TaxedTransfer event fee==1_000", ev_fee == 1_000, f"got {ev_fee}")
     check("TaxedTransfer event burn==500", ev_burn == 500, f"got {ev_burn}")
     # fee = 1000, burn = 500, net = 98500
-    check("ALICE == 270_000", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, ALICE[0]]) == 270_000)
-    check("BOB == 398_500", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, BOB[0]]) == 398_500)
-    check("TREASURY == 1_000", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, TREASURY[0]]) == 1_000)
-    check("fees_collected == 1_000", call_u(addr, "get_fees_collected(bytes32)(uint128)", [CFG_ID]) == 1_000)
-    check("total_burned == 30_500", call_u(addr, "get_burned(bytes32)(uint128)", [CFG_ID]) == 30_500)
-    check("supply == 669_500", call_u(addr, "get_supply(bytes32)(uint128)", [CFG_ID]) == 669_500)
+    check("ALICE == 270_000", call_u(addr, "balance_of(address)(uint128)", [ALICE[0]]) == 270_000)
+    check("BOB == 398_500", call_u(addr, "balance_of(address)(uint128)", [BOB[0]]) == 398_500)
+    check("TREASURY == 1_000", call_u(addr, "balance_of(address)(uint128)", [TREASURY[0]]) == 1_000)
+    check("fees_collected == 1_000", call_u(addr, "get_fees_collected()(uint128)", []) == 1_000)
+    check("total_burned == 30_500", call_u(addr, "get_burned()(uint128)", []) == 30_500)
+    check("supply == 669_500", call_u(addr, "get_supply()(uint128)", []) == 669_500)
 
     # 8b. Exempt transfer (zero fee, zero burn)
-    ok, _ = send_tx(addr, "exempt_transfer(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 1_000], sender=ALICE)
+    ok, _ = send_tx(addr, "exempt_transfer(address,uint128)", [BOB[0], 1_000], sender=ALICE)
     check("exempt_transfer before set_exempt reverts", not ok)
-    ok, err = send_tx(addr, "set_exempt(bytes32,bytes32,address,bool)", [CFG_ID, LEDGER_ID, ALICE[0], "true"], sender=OWNER)
+    ok, err = send_tx(addr, "set_exempt(address,bool)", [ALICE[0], "true"], sender=OWNER)
     check("set_exempt ALICE=true succeeds", ok, err)
-    ok, err = send_tx(addr, "exempt_transfer(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 1_000], sender=ALICE)
+    ok, err = send_tx(addr, "exempt_transfer(address,uint128)", [BOB[0], 1_000], sender=ALICE)
     check("exempt_transfer 1_000 succeeds", ok, err)
-    ok, err = send_tx(addr, "transfer(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, ALICE[0], 1_000], sender=BOB)
+    ok, err = send_tx(addr, "transfer(address,uint128)", [ALICE[0], 1_000], sender=BOB)
     check("round-trip transfer 1_000 BOB->ALICE succeeds", ok, err)
-    check("supply still == 669_500", call_u(addr, "get_supply(bytes32)(uint128)", [CFG_ID]) == 669_500)
+    check("supply still == 669_500", call_u(addr, "get_supply()(uint128)", []) == 669_500)
 
     # 9. Snapshots (record before further changes)
-    ok, err = send_tx(addr, "take_snapshot(bytes32,bytes32)", [CFG_ID, LEDGER_ID], sender=OWNER)
+    ok, err = send_tx(addr, "take_snapshot()", [], sender=OWNER)
     check("take_snapshot succeeds", ok, err)
-    check("snap_id == 1", call_u(addr, "get_snapshot_id(bytes32)(uint64)", [CFG_ID]) == 1)
-    ok, err = send_tx(addr, "record_balance_snapshot(bytes32,bytes32,address)", [CFG_ID, LEDGER_ID, ALICE[0]], sender=OWNER)
+    check("snap_id == 1", call_u(addr, "get_snapshot_id()(uint64)", []) == 1)
+    ok, err = send_tx(addr, "record_balance_snapshot(address)", [ALICE[0]], sender=OWNER)
     check("record_balance_snapshot ALICE succeeds", ok, err)
-    check("snap_supply[1] == 669_500", call_u(addr, "get_supply_at(bytes32,uint64)(uint128)", [LEDGER_ID, 1]) == 669_500)
-    check("snap_bal[1][ALICE] == 270_000", call_u(addr, "get_balance_at(bytes32,uint64,address)(uint128)", [LEDGER_ID, 1, ALICE[0]]) == 270_000)
+    check("snap_supply[1] == 669_500", call_u(addr, "get_supply_at(uint64)(uint128)", [1]) == 669_500)
+    check("snap_bal[1][ALICE] == 270_000", call_u(addr, "get_balance_at(uint64,address)(uint128)", [1, ALICE[0]]) == 270_000)
 
     # 10. Blacklist & freeze
-    ok, err = send_tx(addr, "blacklist(bytes32,bytes32,address)", [CFG_ID, LEDGER_ID, ATTACKER[0]], sender=GUARDIAN)
+    ok, err = send_tx(addr, "blacklist(address)", [ATTACKER[0]], sender=GUARDIAN)
     check("blacklist ATTACKER succeeds", ok, err)
-    check("is_blacklisted == true", call_u(addr, "is_blacklisted(bytes32,address)(bool)", [LEDGER_ID, ATTACKER[0]]) == 1)
-    ok, _ = send_tx(addr, "transfer(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, ATTACKER[0], 100], sender=ALICE)
+    check("is_blacklisted == true", call_u(addr, "is_blacklisted(address)(bool)", [ATTACKER[0]]) == 1)
+    ok, _ = send_tx(addr, "transfer(address,uint128)", [ATTACKER[0], 100], sender=ALICE)
     check("transfer to blacklisted reverts", not ok)
-    ok, err = send_tx(addr, "unblacklist(bytes32,bytes32,address)", [CFG_ID, LEDGER_ID, ATTACKER[0]], sender=OWNER)
+    ok, err = send_tx(addr, "unblacklist(address)", [ATTACKER[0]], sender=OWNER)
     check("unblacklist ATTACKER succeeds", ok, err)
 
-    ok, err = send_tx(addr, "freeze(bytes32,bytes32,address)", [CFG_ID, LEDGER_ID, ALICE[0]], sender=GUARDIAN)
+    ok, err = send_tx(addr, "freeze(address)", [ALICE[0]], sender=GUARDIAN)
     check("freeze ALICE succeeds", ok, err)
-    ok, _ = send_tx(addr, "transfer(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 100], sender=ALICE)
+    ok, _ = send_tx(addr, "transfer(address,uint128)", [BOB[0], 100], sender=ALICE)
     check("transfer from frozen reverts", not ok)
-    ok, _ = send_tx(addr, "burn_from(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, ALICE[0], 100], sender=MINTER)
+    ok, _ = send_tx(addr, "burn_from(address,uint128)", [ALICE[0], 100], sender=MINTER)
     check("burn_from frozen account reverts", not ok)
-    ok, err = send_tx(addr, "unfreeze(bytes32,bytes32,address)", [CFG_ID, LEDGER_ID, ALICE[0]], sender=OWNER)
+    ok, err = send_tx(addr, "unfreeze(address)", [ALICE[0]], sender=OWNER)
     check("unfreeze ALICE succeeds", ok, err)
 
     # 11. Permit with nonce replay protection & deadline check
     now_ts = block_timestamp()
-    ok, _ = send_tx(addr, "permit(bytes32,bytes32,address,address,uint128,uint64,uint64)",
-                    [CFG_ID, LEDGER_ID, ALICE[0], BOB[0], 7_777, 0, now_ts - 1], sender=ALICE)
+    ok, _ = send_tx(addr, "permit(address,address,uint128,uint64,uint64)",
+                    [ALICE[0], BOB[0], 7_777, 0, now_ts - 1], sender=ALICE)
     check("permit expired deadline reverts", not ok)
 
-    ok, _ = send_tx(addr, "permit(bytes32,bytes32,address,address,uint128,uint64,uint64)",
-                    [CFG_ID, LEDGER_ID, ALICE[0], BOB[0], 7_777, 0, now_ts + 3600], sender=ATTACKER)
+    ok, _ = send_tx(addr, "permit(address,address,uint128,uint64,uint64)",
+                    [ALICE[0], BOB[0], 7_777, 0, now_ts + 3600], sender=ATTACKER)
     check("permit by wrong caller reverts", not ok)
 
-    ok, err = send_tx(addr, "permit(bytes32,bytes32,address,address,uint128,uint64,uint64)",
-                    [CFG_ID, LEDGER_ID, ALICE[0], BOB[0], 7_777, 0, now_ts + 3600], sender=ALICE)
+    ok, err = send_tx(addr, "permit(address,address,uint128,uint64,uint64)",
+                    [ALICE[0], BOB[0], 7_777, 0, now_ts + 3600], sender=ALICE)
     check("permit valid succeeds", ok, err)
-    check("nonce incremented to 1", call_u(addr, "get_nonce(bytes32,address)(uint64)", [LEDGER_ID, ALICE[0]]) == 1)
-    check("permit allowance == 7_777", call_u(addr, "allowance_of(bytes32,address,address)(uint128)", [LEDGER_ID, ALICE[0], BOB[0]]) == 7_777)
+    check("nonce incremented to 1", call_u(addr, "get_nonce(address)(uint64)", [ALICE[0]]) == 1)
+    check("permit allowance == 7_777", call_u(addr, "allowance_of(address,address)(uint128)", [ALICE[0], BOB[0]]) == 7_777)
 
-    ok, _ = send_tx(addr, "permit(bytes32,bytes32,address,address,uint128,uint64,uint64)",
-                    [CFG_ID, LEDGER_ID, ALICE[0], BOB[0], 9_999, 0, now_ts + 3600], sender=ALICE)
+    ok, _ = send_tx(addr, "permit(address,address,uint128,uint64,uint64)",
+                    [ALICE[0], BOB[0], 9_999, 0, now_ts + 3600], sender=ALICE)
     check("permit replay nonce=0 reverts", not ok)
 
-    ok, err = send_tx(addr, "invalidate_nonce(bytes32,bytes32)", [CFG_ID, LEDGER_ID], sender=ALICE)
+    ok, err = send_tx(addr, "invalidate_nonce()", [], sender=ALICE)
     check("invalidate_nonce succeeds", ok, err)
-    check("nonce incremented to 2", call_u(addr, "get_nonce(bytes32,address)(uint64)", [LEDGER_ID, ALICE[0]]) == 2)
-    ok, _ = send_tx(addr, "permit(bytes32,bytes32,address,address,uint128,uint64,uint64)",
-                    [CFG_ID, LEDGER_ID, ALICE[0], BOB[0], 9_999, 1, now_ts + 3600], sender=ALICE)
+    check("nonce incremented to 2", call_u(addr, "get_nonce(address)(uint64)", [ALICE[0]]) == 2)
+    ok, _ = send_tx(addr, "permit(address,address,uint128,uint64,uint64)",
+                    [ALICE[0], BOB[0], 9_999, 1, now_ts + 3600], sender=ALICE)
     check("permit with invalidated nonce=1 reverts", not ok)
 
     # 12. Pause & unpause
-    ok, err = send_tx(addr, "pause(bytes32)", [CFG_ID], sender=GUARDIAN)
+    ok, err = send_tx(addr, "pause()", [], sender=GUARDIAN)
     check("pause by guardian succeeds", ok, err)
-    check("is_paused == true", call_u(addr, "is_paused(bytes32)(bool)", [CFG_ID]) == 1)
-    ok, _ = send_tx(addr, "transfer(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 100], sender=ALICE)
+    check("is_paused == true", call_u(addr, "is_paused()(bool)", []) == 1)
+    ok, _ = send_tx(addr, "transfer(address,uint128)", [BOB[0], 100], sender=ALICE)
     check("transfer while paused reverts", not ok)
-    ok, err = send_tx(addr, "unpause(bytes32)", [CFG_ID], sender=OWNER)
+    ok, err = send_tx(addr, "unpause()", [], sender=OWNER)
     check("unpause by owner succeeds", ok, err)
 
     # 13. Votes delegation (exact conservation: sum(voting_power) == total_supply, zero phantom votes)
-    v_alice_pre = call_u(addr, "get_votes(bytes32,address)(uint128)", [LEDGER_ID, ALICE[0]])
-    v_bob_pre = call_u(addr, "get_votes(bytes32,address)(uint128)", [LEDGER_ID, BOB[0]])
-    v_treas_pre = call_u(addr, "get_votes(bytes32,address)(uint128)", [LEDGER_ID, TREASURY[0]])
+    v_alice_pre = call_u(addr, "get_votes(address)(uint128)", [ALICE[0]])
+    v_bob_pre = call_u(addr, "get_votes(address)(uint128)", [BOB[0]])
+    v_treas_pre = call_u(addr, "get_votes(address)(uint128)", [TREASURY[0]])
     check("pre-delegate ALICE votes == 270_000", v_alice_pre == 270_000, f"got {v_alice_pre}")
     check("pre-delegate BOB votes == 398_500", v_bob_pre == 398_500, f"got {v_bob_pre}")
     check("pre-delegate vote sum == total_supply (669_500)", v_alice_pre + v_bob_pre + v_treas_pre == 669_500)
 
-    ok, err = send_tx(addr, "delegate_votes(bytes32,bytes32,address)", [CFG_ID, LEDGER_ID, BOB[0]], sender=ALICE)
+    ok, err = send_tx(addr, "delegate_votes(address)", [BOB[0]], sender=ALICE)
     check("delegate_votes ALICE->BOB succeeds", ok, err)
-    check("ALICE delegate == BOB", call_addr(addr, "get_delegate(bytes32,address)(address)", [LEDGER_ID, ALICE[0]]) == BOB[0].lower())
-    check("ALICE delegated_amount == 270_000", call_u(addr, "get_delegated_amount(bytes32,address)(uint128)", [LEDGER_ID, ALICE[0]]) == 270_000)
-    check("ALICE votes == 0 (no phantom votes)", call_u(addr, "get_votes(bytes32,address)(uint128)", [LEDGER_ID, ALICE[0]]) == 0)
-    check("BOB votes == 668_500 (398_500 + 270_000)", call_u(addr, "get_votes(bytes32,address)(uint128)", [LEDGER_ID, BOB[0]]) == 668_500)
+    check("ALICE delegate == BOB", call_addr(addr, "get_delegate(address)(address)", [ALICE[0]]) == BOB[0].lower())
+    check("ALICE delegated_amount == 270_000", call_u(addr, "get_delegated_amount(address)(uint128)", [ALICE[0]]) == 270_000)
+    check("ALICE votes == 0 (no phantom votes)", call_u(addr, "get_votes(address)(uint128)", [ALICE[0]]) == 0)
+    check("BOB votes == 668_500 (398_500 + 270_000)", call_u(addr, "get_votes(address)(uint128)", [BOB[0]]) == 668_500)
 
     # Double-delegate and spending delegated tokens must revert
-    ok, _ = send_tx(addr, "delegate_votes(bytes32,bytes32,address)", [CFG_ID, LEDGER_ID, TREASURY[0]], sender=ALICE)
+    ok, _ = send_tx(addr, "delegate_votes(address)", [TREASURY[0]], sender=ALICE)
     check("double delegate_votes reverts", not ok)
-    ok, _ = send_tx(addr, "transfer(bytes32,bytes32,address,uint128)", [CFG_ID, LEDGER_ID, BOB[0], 1_000], sender=ALICE)
+    ok, _ = send_tx(addr, "transfer(address,uint128)", [BOB[0], 1_000], sender=ALICE)
     check("transfer while delegated reverts", not ok)
 
     # Undelegate restores voting power & transferability
-    ok, err = send_tx(addr, "undelegate_votes(bytes32,bytes32)", [CFG_ID, LEDGER_ID], sender=ALICE)
+    ok, err = send_tx(addr, "undelegate_votes()", [], sender=ALICE)
     check("undelegate_votes ALICE succeeds", ok, err)
-    check("post-undelegate ALICE votes == 270_000", call_u(addr, "get_votes(bytes32,address)(uint128)", [LEDGER_ID, ALICE[0]]) == 270_000)
-    check("post-undelegate BOB votes == 398_500", call_u(addr, "get_votes(bytes32,address)(uint128)", [LEDGER_ID, BOB[0]]) == 398_500)
+    check("post-undelegate ALICE votes == 270_000", call_u(addr, "get_votes(address)(uint128)", [ALICE[0]]) == 270_000)
+    check("post-undelegate BOB votes == 398_500", call_u(addr, "get_votes(address)(uint128)", [BOB[0]]) == 398_500)
 
     # 14. 2-step ownership transfer
-    ok, _ = send_tx(addr, "propose_owner(bytes32,address)", [CFG_ID, ZERO_ADDR], sender=OWNER)
+    ok, _ = send_tx(addr, "propose_owner(address)", [ZERO_ADDR], sender=OWNER)
     check("propose_owner(0x0) reverts", not ok)
-    ok, err = send_tx(addr, "propose_owner(bytes32,address)", [CFG_ID, ALICE[0]], sender=OWNER)
+    ok, err = send_tx(addr, "propose_owner(address)", [ALICE[0]], sender=OWNER)
     check("propose_owner(ALICE) succeeds", ok, err)
-    ok, _ = send_tx(addr, "accept_owner(bytes32)", [CFG_ID], sender=ATTACKER)
+    ok, _ = send_tx(addr, "accept_owner()", [], sender=ATTACKER)
     check("accept_owner by attacker reverts", not ok)
-    ok, err = send_tx(addr, "accept_owner(bytes32)", [CFG_ID], sender=ALICE)
+    ok, err = send_tx(addr, "accept_owner()", [], sender=ALICE)
     check("accept_owner by ALICE succeeds", ok, err)
 
     # 15. Vesting schedule setup, live time-warp release, and revoke (using new owner ALICE)
-    ok, err = send_tx(addr, "set_vesting_schedule(bytes32,bytes32,address,uint128,uint64)",
-                    [CFG_ID, SCHED_ID, BOB[0], 1_000, 3600], sender=ALICE)
+    ok, err = send_tx(addr, "set_vesting_schedule(bytes32,address,uint128,uint64)",
+                    [SCHED_ID, BOB[0], 1_000, 3600], sender=ALICE)
     check("set_vesting_schedule succeeds", ok, err)
     # First release succeeds immediately (treasury has 1_000 from taxed_transfer)
-    ok, err = send_tx(addr, "release_vested(bytes32,bytes32,bytes32,uint128)",
-                    [CFG_ID, LEDGER_ID, SCHED_ID, 400], sender=ATTACKER)
+    ok, err = send_tx(addr, "release_vested(bytes32,uint128)",
+                    [SCHED_ID, 400], sender=ATTACKER)
     check("release_vested 400 (keeper) succeeds", ok, err)
     check("vested released == 400", call_u(addr, "get_vested_released(bytes32)(uint128)", [SCHED_ID]) == 400)
-    check("TREASURY == 600", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, TREASURY[0]]) == 600)
-    check("BOB == 398_900", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, BOB[0]]) == 398_900)
+    check("TREASURY == 600", call_u(addr, "balance_of(address)(uint128)", [TREASURY[0]]) == 600)
+    check("BOB == 398_900", call_u(addr, "balance_of(address)(uint128)", [BOB[0]]) == 398_900)
     # Second release before interval must revert
-    ok, _ = send_tx(addr, "release_vested(bytes32,bytes32,bytes32,uint128)",
-                    [CFG_ID, LEDGER_ID, SCHED_ID, 600], sender=ATTACKER)
+    ok, _ = send_tx(addr, "release_vested(bytes32,uint128)",
+                    [SCHED_ID, 600], sender=ATTACKER)
     check("release_vested before interval reverts", not ok)
     # Warp time past interval (3600s) and release remaining 600
     rpc_call("evm_increaseTime", [3601])
     rpc_call("evm_mine", [])
-    ok, err = send_tx(addr, "release_vested(bytes32,bytes32,bytes32,uint128)",
-                    [CFG_ID, LEDGER_ID, SCHED_ID, 600], sender=ATTACKER)
+    ok, err = send_tx(addr, "release_vested(bytes32,uint128)",
+                    [SCHED_ID, 600], sender=ATTACKER)
     check("release_vested 600 after time warp succeeds", ok, err)
     check("vested released == 1_000", call_u(addr, "get_vested_released(bytes32)(uint128)", [SCHED_ID]) == 1_000)
-    check("TREASURY == 0", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, TREASURY[0]]) == 0)
-    check("BOB == 399_500", call_u(addr, "balance_of(bytes32,address)(uint128)", [LEDGER_ID, BOB[0]]) == 399_500)
-    ok, err = send_tx(addr, "revoke_vesting(bytes32,bytes32)", [CFG_ID, SCHED_ID], sender=ALICE)
+    check("TREASURY == 0", call_u(addr, "balance_of(address)(uint128)", [TREASURY[0]]) == 0)
+    check("BOB == 399_500", call_u(addr, "balance_of(address)(uint128)", [BOB[0]]) == 399_500)
+    ok, err = send_tx(addr, "revoke_vesting(bytes32)", [SCHED_ID], sender=ALICE)
     check("revoke_vesting succeeds", ok, err)
 
     return passed, failed

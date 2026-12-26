@@ -99,7 +99,12 @@ pub enum MirStmt {
     Burn { amount: MirValue, from: MirValue },
     Create { type_name: String },
     Destroy { target: MirValue },
-    ExternalCall { target: String, args: Vec<MirValue> },
+    ExternalCall {
+        target: String,
+        args: Vec<MirValue>,
+        ret_dst: Option<String>,
+        eth_value: Option<MirValue>,
+    },
     Emit { event_name: String, args: Vec<MirValue> },
 }
 

@@ -1225,7 +1225,7 @@ fn lower_expr_cfg(
             });
             MirValue::Local(dst)
         }
-        Expr::Call { name, args, .. } => {
+        Expr::Call { name, args, value, .. } => {
             if depth < MAX_INLINE_DEPTH {
                 if let Some(helper) = ctx.helpers.get(name).copied() {
                     return inline_helper_call(helper, args, ctx, scope, cfg, depth, dst_hint);
@@ -1235,11 +1235,17 @@ fn lower_expr_cfg(
                 .iter()
                 .map(|a| lower_expr_cfg(a, ctx, scope, cfg, depth, None, None))
                 .collect();
+            let eth_value = value
+                .as_ref()
+                .map(|v| lower_expr_cfg(v, ctx, scope, cfg, depth, None, None));
+            let dst = dst_hint.unwrap_or_else(|| cfg.fresh_tmp());
             cfg.push_stmt(MirStmt::ExternalCall {
                 target: name.clone(),
                 args: lowered_args,
+                ret_dst: Some(dst.clone()),
+                eth_value,
             });
-            MirValue::Int("0".to_string())
+            MirValue::Local(dst)
         }
     }
 }
@@ -1493,14 +1499,19 @@ fn lower_stmt_cfg(
             let t = lower_expr_cfg(target, ctx, scope, cfg, depth, None, None);
             cfg.push_stmt(MirStmt::Destroy { target: t });
         }
-        Stmt::Call { target, args, .. } => {
+        Stmt::Call { target, args, value, .. } => {
             let lowered_args = args
                 .iter()
                 .map(|a| lower_expr_cfg(a, ctx, scope, cfg, depth, None, None))
                 .collect();
+            let eth_value = value
+                .as_ref()
+                .map(|v| lower_expr_cfg(v, ctx, scope, cfg, depth, None, None));
             cfg.push_stmt(MirStmt::ExternalCall {
                 target: target.clone(),
                 args: lowered_args,
+                ret_dst: None,
+                eth_value,
             });
         }
         Stmt::Fail { reason, .. } => {

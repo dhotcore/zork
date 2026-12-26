@@ -126,39 +126,39 @@ def build_contract_variants(work_dir, name, stem):
 
 def test_prod_token(bc):
     # Invalid init: max_supply == 0
-    assert deploy_bytecode(bc, cast_abi_encode("constructor(bytes32,address,uint128)", ID_1, ACCT0, 0)) is None
-    addr = deploy_bytecode(bc, cast_abi_encode("constructor(bytes32,address,uint128)", ID_1, ACCT0, 1000))
+    assert deploy_bytecode(bc, cast_abi_encode("constructor(address,uint128)", ACCT0, 0)) is None
+    addr = deploy_bytecode(bc, cast_abi_encode("constructor(address,uint128)", ACCT0, 1000))
     assert addr is not None
 
     # Unauthorized mint
-    assert not send_tx(addr, cast_calldata("mint(bytes32,bytes32,address,uint128)", ID_1, ID_2, ACCT1, 100), sender=ACCT1)
+    assert not send_tx(addr, cast_calldata("mint(address,uint128)", ACCT1, 100), sender=ACCT1)
     # Valid mint
-    assert send_tx(addr, cast_calldata("mint(bytes32,bytes32,address,uint128)", ID_1, ID_2, ACCT1, 400), sender=ACCT0)
-    assert eth_call_u256(addr, cast_calldata("get_supply(bytes32)", ID_1)) == 400
-    assert eth_call_u256(addr, cast_calldata("balance_of(bytes32,address)", ID_2, ACCT1)) == 400
+    assert send_tx(addr, cast_calldata("mint(address,uint128)", ACCT1, 400), sender=ACCT0)
+    assert eth_call_u256(addr, cast_calldata("get_supply()")) == 400
+    assert eth_call_u256(addr, cast_calldata("balance_of(address)", ACCT1)) == 400
     # Over-cap mint reverts
-    assert not send_tx(addr, cast_calldata("mint(bytes32,bytes32,address,uint128)", ID_1, ID_2, ACCT1, 601), sender=ACCT0)
+    assert not send_tx(addr, cast_calldata("mint(address,uint128)", ACCT1, 601), sender=ACCT0)
     # Dirty upper 96-bit address reverts
     dirty_addr = "0x000000000000000000000001" + ACCT2[2:]
-    raw_dirty = cast_calldata("transfer(bytes32,bytes32,address,uint128)", ID_1, ID_2, ACCT2, 10)
-    raw_dirty = raw_dirty[:10 + 128] + dirty_addr[2:].rjust(64, "0") + raw_dirty[10 + 192:]
+    raw_dirty = cast_calldata("transfer(address,uint128)", ACCT2, 10)
+    raw_dirty = raw_dirty[:10] + dirty_addr[2:].rjust(64, "0") + raw_dirty[10 + 64:]
     assert not send_tx(addr, raw_dirty, sender=ACCT1)
     # Approve & transfer_from
-    assert send_tx(addr, cast_calldata("approve(bytes32,bytes32,address,uint128)", ID_1, ID_2, ACCT2, 150), sender=ACCT1)
-    assert eth_call_u256(addr, cast_calldata("allowance_of(bytes32,address,address)", ID_2, ACCT1, ACCT2)) == 150
-    assert not send_tx(addr, cast_calldata("transfer_from(bytes32,bytes32,address,address,uint128)", ID_1, ID_2, ACCT1, ACCT2, 151), sender=ACCT2)
-    assert send_tx(addr, cast_calldata("transfer_from(bytes32,bytes32,address,address,uint128)", ID_1, ID_2, ACCT1, ACCT2, 150), sender=ACCT2)
-    assert eth_call_u256(addr, cast_calldata("balance_of(bytes32,address)", ID_2, ACCT1)) == 250
-    assert eth_call_u256(addr, cast_calldata("balance_of(bytes32,address)", ID_2, ACCT2)) == 150
+    assert send_tx(addr, cast_calldata("approve(address,uint128)", ACCT2, 150), sender=ACCT1)
+    assert eth_call_u256(addr, cast_calldata("allowance_of(address,address)", ACCT1, ACCT2)) == 150
+    assert not send_tx(addr, cast_calldata("transfer_from(address,address,uint128)", ACCT1, ACCT2, 151), sender=ACCT2)
+    assert send_tx(addr, cast_calldata("transfer_from(address,address,uint128)", ACCT1, ACCT2, 150), sender=ACCT2)
+    assert eth_call_u256(addr, cast_calldata("balance_of(address)", ACCT1)) == 250
+    assert eth_call_u256(addr, cast_calldata("balance_of(address)", ACCT2)) == 150
     # Burn
-    assert send_tx(addr, cast_calldata("burn(bytes32,bytes32,uint128)", ID_1, ID_2, 50), sender=ACCT2)
-    assert eth_call_u256(addr, cast_calldata("get_supply(bytes32)", ID_1)) == 350
+    assert send_tx(addr, cast_calldata("burn(uint128)", 50), sender=ACCT2)
+    assert eth_call_u256(addr, cast_calldata("get_supply()")) == 350
     # Pause blocks actions
-    assert send_tx(addr, cast_calldata("pause(bytes32)", ID_1), sender=ACCT0)
-    assert not send_tx(addr, cast_calldata("transfer(bytes32,bytes32,address,uint128)", ID_1, ID_2, ACCT2, 10), sender=ACCT1)
-    assert send_tx(addr, cast_calldata("unpause(bytes32)", ID_1), sender=ACCT0)
+    assert send_tx(addr, cast_calldata("pause()"), sender=ACCT0)
+    assert not send_tx(addr, cast_calldata("transfer(address,uint128)", ACCT2, 10), sender=ACCT1)
+    assert send_tx(addr, cast_calldata("unpause()"), sender=ACCT0)
     # Non-payable ETH rejected & unknown selector / short calldata rejected
-    assert not send_tx(addr, cast_calldata("transfer(bytes32,bytes32,address,uint128)", ID_1, ID_2, ACCT2, 10), sender=ACCT1, value=1)
+    assert not send_tx(addr, cast_calldata("transfer(address,uint128)", ACCT2, 10), sender=ACCT1, value=1)
     assert not send_tx(addr, "0xdeadbeef", sender=ACCT0)
     assert not send_tx(addr, "0x1234", sender=ACCT0)
 

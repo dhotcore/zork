@@ -273,6 +273,7 @@ pub enum Stmt {
     Call {
         target: String,
         args: Vec<Expr>,
+        value: Option<Box<Expr>>,
         span: Span,
     },
     Fail {
@@ -337,6 +338,7 @@ pub enum Expr {
     Call {
         name: String,
         args: Vec<Expr>,
+        value: Option<Box<Expr>>,
         span: Span,
     },
     DictLiteral {

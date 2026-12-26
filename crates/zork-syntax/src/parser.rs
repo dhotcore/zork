@@ -879,8 +879,9 @@ impl Parser {
                     first
                 };
                 let args = self.parse_arg_list()?;
+                let value = self.parse_optional_call_value()?;
                 self.expect(TokenKind::Newline)?;
-                Ok(Stmt::Call { target, args, span })
+                Ok(Stmt::Call { target, args, value, span })
             }
             TokenKind::Fail => {
                 let span = self.bump().span;
@@ -1149,10 +1150,27 @@ impl Parser {
         Ok(expr)
     }
 
+    fn parse_optional_call_value(&mut self) -> Result<Option<Box<Expr>>, Diagnostic> {
+        if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "value") {
+            self.bump();
+            Ok(Some(Box::new(self.parse_expr()?)))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn parse_ident_or_call(&mut self, name: String, span: Span) -> Result<Expr, Diagnostic> {
-        if matches!(self.peek().kind, TokenKind::LParen) {
+        if matches!(self.peek().kind, TokenKind::ColonColon) {
+            self.bump();
+            let (second, _) = self.expect_ident()?;
+            let full = format!("{name}::{second}");
             let args = self.parse_arg_list()?;
-            Ok(Expr::Call { name, args, span })
+            let value = self.parse_optional_call_value()?;
+            Ok(Expr::Call { name: full, args, value, span })
+        } else if matches!(self.peek().kind, TokenKind::LParen) {
+            let args = self.parse_arg_list()?;
+            let value = self.parse_optional_call_value()?;
+            Ok(Expr::Call { name, args, value, span })
         } else {
             Ok(Expr::Ident(name, span))
         }
@@ -1161,6 +1179,19 @@ impl Parser {
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
         let tok = self.bump();
         match tok.kind {
+            TokenKind::Call => {
+                let (first, _) = self.expect_ident()?;
+                let name = if matches!(self.peek().kind, TokenKind::ColonColon) {
+                    self.bump();
+                    let (second, _) = self.expect_ident()?;
+                    format!("{first}::{second}")
+                } else {
+                    first
+                };
+                let args = self.parse_arg_list()?;
+                let value = self.parse_optional_call_value()?;
+                Ok(Expr::Call { name, args, value, span: tok.span })
+            }
             TokenKind::Ident(name) => self.parse_ident_or_call(name, tok.span),
             TokenKind::Version => self.parse_ident_or_call("version".into(), tok.span),
             TokenKind::Role => self.parse_ident_or_call("role".into(), tok.span),

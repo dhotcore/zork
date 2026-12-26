@@ -38,7 +38,7 @@ fn emits_solana_sbf_llvm_ir_and_idl_from_mir() {
     let ll = emit_llvm_ir_from_mir(&mir);
     assert!(ll.contains("target triple = \"sbf-solana-solana\""));
     assert!(ll.contains("define i64 @entrypoint(ptr %input)"));
-    assert!(ll.contains("icmp sge i64 %num_accounts, 2"));
+    assert!(ll.contains("icmp sge i64 %num_accounts, 3"));
     assert!(ll.contains("switch i8 %disc"));
 
     let idl = emit_idl_json_from_mir(&mir);
@@ -235,7 +235,7 @@ fn enforces_owner_and_field_auth_checks_after_binding_params() {
     assert!(rs.contains("let _owner_pk = kv_get_pubkey(data, data_len, OWNER_KEY); if !has_signer || caller_pk.is_null() || !pubkey_eq(caller_pk, _owner_pk.as_ptr()) { return 13; }"));
     let fn1_start = rs.find("unsafe fn zork_action_1(").expect("zork_action_1 missing");
     let fn1 = &rs[fn1_start..];
-    let param_pos = fn1.find("let mut cfg: u128 = read_arg_u128_at(ix_data, ix_len, 1);").expect("cfg param missing");
+    let param_pos = fn1.find("let mut cfg: u128 = hash_pubkey((*acct_infos.add(1)).key);").expect("cfg param missing");
     let auth_pos = fn1.find("if caller != (kv_get(").expect("field auth check missing");
     assert!(param_pos < auth_pos, "params must be bound before field auth check");
 }
@@ -595,15 +595,17 @@ fn llvm_ir_lowers_view_return_data_and_multiblock_cfg() {
     assert!(br_fn.contains("bb_1:") && br_fn.contains("bb_2:"), "{br_fn}");
     assert!(br_fn.contains("ret i64 12"), "Revert terminator must return 12:\n{br_fn}");
 
-    // Verify parameter decoding and bounds check in LLVM IR
+    // Verify record parameter comes from accounts[1 + rec_idx] (acct_infos[0] is KV state; 0 bytes in ix_data)
     assert!(
-        view_fn.contains("icmp sge i64 %ix_len, 17") && view_fn.contains("ret i64 9"),
-        "view function must bounds-check ix_len for 1 param:\n{view_fn}"
+        view_fn.contains("icmp sge i64 %num_accounts, 2")
+            && view_fn.contains("icmp sge i64 %ix_len, 1")
+            && view_fn.contains("ret i64 9"),
+        "view function must bounds-check num_accounts and ix_len for state + 1 record param:\n{view_fn}"
     );
     assert!(
-        view_fn.contains("getelementptr i8, ptr %ix_data, i64 1")
-            && view_fn.contains("load i128, ptr %arg_ptr_"),
-        "view function must decode param 0 from ix_data[1..]:\n{view_fn}"
+        view_fn.contains("getelementptr i8, ptr %acct_infos, i64 56")
+            && view_fn.contains("@zork_hash_pubkey("),
+        "view function must bind non-singleton record param 0 from acct_infos[1].key:\n{view_fn}"
     );
 
     // Verify entrypoint passes account 0 data buffer (offset 96) and data_len (offset 88)
@@ -1241,20 +1243,18 @@ int main(void) {
     CHECK(run_call(state, sizeof(state), 2, accts, ix_ping, 1, prog_id, 0) == 8, "wrong owner -> 8");
     memcpy(accts[0].owner, prog_id, 32);
 
-    // 6. Uninitialized action call -> 18
-    uint8_t ix_act0[1 + 16] = {0};
-    write_u128_arg(ix_act0, 0, 1);
+    // 6. Uninitialized action call -> 18 (record param `cfg` comes from accounts[0], 0 bytes in ix_data)
+    uint8_t ix_act0[1] = {0};
     CHECK(run_call(state, sizeof(state), 2, accts, ix_act0, sizeof(ix_act0), prog_id, 0) == 18, "uninitialized -> 18");
 
-    // 7. Init readonly account 0 -> 7 (wire ABI: cfg[16], guardian[32], initial[16])
-    uint8_t ix_init[1 + 16 + 32 + 16];
+    // 7. Init readonly account 0 -> 7 (wire ABI: guardian[32], initial[16]; cfg is in accounts[0])
+    uint8_t ix_init[1 + 32 + 16];
     memset(ix_init, 0, sizeof(ix_init));
     ix_init[0] = 8; // init discriminant
-    write_u128_arg(ix_init, 0, 1);
-    memcpy(ix_init + 1 + 16, guardian_pk, 32);
+    memcpy(ix_init + 1, guardian_pk, 32);
     {
         __uint128_t init_v = 5;
-        memcpy(ix_init + 1 + 16 + 32, &init_v, 16);
+        memcpy(ix_init + 1 + 32, &init_v, 16);
     }
     accts[0].is_writable = 0;
     CHECK(run_call(state, sizeof(state), 2, accts, ix_init, sizeof(ix_init), prog_id, 0) == 7, "readonly init -> 7");
@@ -1266,17 +1266,16 @@ int main(void) {
     accts[1].is_signer = 1;
 
     // 9. Init with zero Address -> 17
-    memset(ix_init + 1 + 16, 0, 32);
+    memset(ix_init + 1, 0, 32);
     CHECK(run_call(state, sizeof(state), 2, accts, ix_init, sizeof(ix_init), prog_id, 0) == 17, "init zero addr -> 17");
-    memcpy(ix_init + 1 + 16, guardian_pk, 32);
+    memcpy(ix_init + 1, guardian_pk, 32);
 
     // 10. Valid init -> 0, and readonly view get_cfg_initial -> 15
     CHECK(run_call(state, sizeof(state), 2, accts, ix_init, sizeof(ix_init), prog_id, 0) == 0, "valid init -> 0");
-    uint8_t ix_view[1 + 16] = {7};
-    write_u128_arg(ix_view, 0, 1);
+    uint8_t ix_view[1] = {7};
     accts[0].is_writable = 0;
     accts[1].is_signer = 0;
-    CHECK(run_call(state, sizeof(state), 1, accts, ix_view, sizeof(ix_view), prog_id, 0) == 0, "readonly view -> 0");
+    CHECK(run_call(state, sizeof(state), 2, accts, ix_view, sizeof(ix_view), prog_id, 0) == 0, "readonly view -> 0");
     CHECK(read_ret_u128() == 15, "view initial == 5 + 10");
     accts[0].is_writable = 1;
     accts[1].is_signer = 1;
@@ -1300,71 +1299,67 @@ int main(void) {
     CHECK(run_call(state, sizeof(state), 2, accts, ix_act0, sizeof(ix_act0), prog_id, 0) == 0, "owner -> 0");
 
     // 15. Multi-signer auth: guardian is acct 2 (not acct 1!)
-    uint8_t ix_act1[1 + 16] = {1};
-    write_u128_arg(ix_act1, 0, 1);
+    uint8_t ix_act1[1] = {1};
     accts[2].is_signer = 0;
     CHECK(run_call(state, sizeof(state), 3, accts, ix_act1, sizeof(ix_act1), prog_id, 0) == 13, "missing guardian signer -> 13");
     accts[2].is_signer = 1;
     CHECK(run_call(state, sizeof(state), 3, accts, ix_act1, sizeof(ix_act1), prog_id, 0) == 0, "multi-signer guardian -> 0");
 
-    // 16-24. typed_math tests
-    uint8_t ix_math[1 + 6 * 16];
+    // 16-24. typed_math tests (cfg is in accounts[0], 0 bytes in ix_data)
+    uint8_t ix_math[1 + 5 * 16];
     memset(ix_math, 0, sizeof(ix_math));
     ix_math[0] = 2;
     // Truncated ix_data -> 9
     CHECK(run_call(state, sizeof(state), 2, accts, ix_math, 1 + 16, prog_id, 0) == 9, "truncated ix -> 9");
     // Bad Bool (2) -> 9
-    write_u128_arg(ix_math, 0, 1);
-    write_u128_arg(ix_math, 1, 2);
-    write_u128_arg(ix_math, 2, 1);
-    write_u128_arg(ix_math, 3, (__uint128_t)(__int128_t)(-5));
-    write_u128_arg(ix_math, 4, 10);
-    write_u128_arg(ix_math, 5, 2);
+    write_u128_arg(ix_math, 0, 2);
+    write_u128_arg(ix_math, 1, 1);
+    write_u128_arg(ix_math, 2, (__uint128_t)(__int128_t)(-5));
+    write_u128_arg(ix_math, 3, 10);
+    write_u128_arg(ix_math, 4, 2);
     CHECK(run_call(state, sizeof(state), 2, accts, ix_math, sizeof(ix_math), prog_id, 0) == 9, "bad bool -> 9");
     // Bad u8 (256) -> 9
-    write_u128_arg(ix_math, 1, 1);
-    write_u128_arg(ix_math, 2, 256);
+    write_u128_arg(ix_math, 0, 1);
+    write_u128_arg(ix_math, 1, 256);
     CHECK(run_call(state, sizeof(state), 2, accts, ix_math, sizeof(ix_math), prog_id, 0) == 9, "bad u8 -> 9");
     // Bad i8 (-129) -> 9
-    write_u128_arg(ix_math, 2, 1);
-    write_u128_arg(ix_math, 3, (__uint128_t)(__int128_t)(-129));
+    write_u128_arg(ix_math, 1, 1);
+    write_u128_arg(ix_math, 2, (__uint128_t)(__int128_t)(-129));
     CHECK(run_call(state, sizeof(state), 2, accts, ix_math, sizeof(ix_math), prog_id, 0) == 9, "bad i8 -> 9");
     // u8 CheckedBinOp overflow (255 + 1) -> 11
-    write_u128_arg(ix_math, 2, 255);
-    write_u128_arg(ix_math, 3, (__uint128_t)(__int128_t)(-5));
+    write_u128_arg(ix_math, 1, 255);
+    write_u128_arg(ix_math, 2, (__uint128_t)(__int128_t)(-5));
     CHECK(run_call(state, sizeof(state), 2, accts, ix_math, sizeof(ix_math), prog_id, 0) == 11, "u8 add ov -> 11");
     // i8 CheckedBinOp div overflow (-128 / -1 = 128) -> 11
-    write_u128_arg(ix_math, 2, 1);
-    write_u128_arg(ix_math, 3, (__uint128_t)(__int128_t)(-128));
+    write_u128_arg(ix_math, 1, 1);
+    write_u128_arg(ix_math, 2, (__uint128_t)(__int128_t)(-128));
     CHECK(run_call(state, sizeof(state), 2, accts, ix_math, sizeof(ix_math), prog_id, 0) == 11, "i8 div ov -> 11");
     // u128 mul overflow -> 11
-    write_u128_arg(ix_math, 3, (__uint128_t)(__int128_t)(-5));
-    write_u128_arg(ix_math, 4, ((__uint128_t)1 << 100));
-    write_u128_arg(ix_math, 5, ((__uint128_t)1 << 40));
+    write_u128_arg(ix_math, 2, (__uint128_t)(__int128_t)(-5));
+    write_u128_arg(ix_math, 3, ((__uint128_t)1 << 100));
+    write_u128_arg(ix_math, 4, ((__uint128_t)1 << 40));
     CHECK(run_call(state, sizeof(state), 2, accts, ix_math, sizeof(ix_math), prog_id, 0) == 11, "u128 mul ov -> 11");
     // MirValue::Binary Div by 0 -> 6
-    write_u128_arg(ix_math, 4, 100);
-    write_u128_arg(ix_math, 5, 0);
+    write_u128_arg(ix_math, 3, 100);
+    write_u128_arg(ix_math, 4, 0);
     CHECK(run_call(state, sizeof(state), 2, accts, ix_math, sizeof(ix_math), prog_id, 0) == 6, "div0 -> 6");
     // Valid 128-bit div + signed i8 (-5 < 0)
     __uint128_t big_a = ((__uint128_t)0x123456789abcdef0ULL << 64) | 0xfedcba9876543210ULL;
     __uint128_t big_b = 7;
-    write_u128_arg(ix_math, 4, big_a);
-    write_u128_arg(ix_math, 5, big_b);
+    write_u128_arg(ix_math, 3, big_a);
+    write_u128_arg(ix_math, 4, big_b);
     CHECK(run_call(state, sizeof(state), 2, accts, ix_math, sizeof(ix_math), prog_id, 0) == 0, "valid 128-bit math -> 0");
     CHECK(read_ret_u128() == (big_a / big_b), "128-bit udiv result exact");
 
     // 25. mint_small u64 overflow -> 11
-    uint8_t ix_mint[1 + 2 * 16] = {3};
-    write_u128_arg(ix_mint, 0, 1);
-    write_u128_arg(ix_mint, 1, UINT64_MAX);
+    uint8_t ix_mint[1 + 16] = {3};
+    write_u128_arg(ix_mint, 0, UINT64_MAX);
     CHECK(run_call(state, sizeof(state), 2, accts, ix_mint, sizeof(ix_mint), prog_id, 0) == 0, "mint u64 max -> 0");
-    write_u128_arg(ix_mint, 1, 1);
+    write_u128_arg(ix_mint, 0, 1);
     CHECK(run_call(state, sizeof(state), 2, accts, ix_mint, sizeof(ix_mint), prog_id, 0) == 11, "mint u64 ov -> 11");
 
     // 26. automated clock sysvar guard
-    uint8_t ix_auto[1 + 16] = {4};
-    write_u128_arg(ix_auto, 0, 1);
+    uint8_t ix_auto[1] = {4};
     g_clock_ts = 1000;
     CHECK(run_call(state, sizeof(state), 2, accts, ix_auto, sizeof(ix_auto), prog_id, 0) == 0, "auto 1st -> 0");
     CHECK(read_ret_u128() == 1000, "timestamp == 1000");
@@ -1374,17 +1369,17 @@ int main(void) {
     CHECK(run_call(state, sizeof(state), 2, accts, ix_auto, sizeof(ix_auto), prog_id, 0) == 0, "auto elapsed -> 0");
 
     // 27. Destroy parity + double-destroy + no cross-type collision
-    uint8_t ix_dest[1 + 16] = {5};
-    write_u128_arg(ix_dest, 0, 1);
-    uint8_t ix_use[1 + 16] = {6};
-    write_u128_arg(ix_use, 0, 1);
+    uint8_t ix_dest[1] = {5};
+    uint8_t ix_use[1] = {6};
     CHECK(run_call(state, sizeof(state), 2, accts, ix_use, sizeof(ix_use), prog_id, 0) == 0, "use ticket before destroy -> 0");
     CHECK(run_call(state, sizeof(state), 2, accts, ix_dest, sizeof(ix_dest), prog_id, 0) == 0, "destroy ticket -> 0");
     CHECK(run_call(state, sizeof(state), 2, accts, ix_dest, sizeof(ix_dest), prog_id, 0) == 12, "double destroy -> 12");
     CHECK(run_call(state, sizeof(state), 2, accts, ix_use, sizeof(ix_use), prog_id, 0) == 12, "use destroyed -> 12");
-    write_u128_arg(ix_use, 0, 2);
+    // Distinct account pubkey at accts[1] identifies a distinct Ticket record
+    memcpy(accts[1].key, other_pk, 32);
     CHECK(run_call(state, sizeof(state), 2, accts, ix_use, sizeof(ix_use), prog_id, 0) == 0, "use other ticket -> 0");
-    CHECK(run_call(state, sizeof(state), 2, accts, ix_view, sizeof(ix_view), prog_id, 0) == 0, "Config(1) unaffected by Ticket(1) destroy");
+    memcpy(accts[1].key, owner_pk, 32);
+    CHECK(run_call(state, sizeof(state), 2, accts, ix_view, sizeof(ix_view), prog_id, 0) == 0, "Config unaffected by Ticket destroy");
 
     // 28. KV full: 32-byte buffer (1 slot) -> init sets OWNER_KEY then INIT_KEY -> second kv_set returns 4;
     // 0-byte buffer on kv_get -> aborts (SIGABRT in forked child).
@@ -1489,9 +1484,9 @@ fn rust_and_llvm_enforce_min_accounts_parity() {
     let ll = emit_llvm_ir_from_mir(&mir);
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
 
-    assert!(ll.contains("icmp sge i64 %num_accounts, 3"));
-    assert!(ll.contains("err_accts_0:\n  ret i64 1"));
-    assert!(rs.contains("if num_accounts < 3 { return 1; }"));
+    assert!(ll.contains("icmp sge i64 %num_accounts, 4"));
+    assert!(ll.contains("accts_err_0:\n  ret i64 1"));
+    assert!(rs.contains("if num_accounts < 4 { return 1; }"));
     assert!(rs.contains("zork_action_0(state_data, state_len, ix_data, ix_len, caller, caller_pk, has_signer, &signers, num_signers, num_accounts, program_id, acct_infos.as_ptr())"));
     assert!(rs.contains("zork_init(state_data, state_len, ix_data, ix_len, caller, caller_pk, has_signer, &signers, num_signers, num_accounts, program_id, acct_infos.as_ptr())"));
 }
@@ -1550,8 +1545,7 @@ fn cpi_pda_pubkey_and_spl_helpers_emit_cleanly_in_rust_llvm_and_idl() {
                             MirValue::Int("0".to_string()),
                             MirValue::Local("to".to_string()),
                             MirValue::Local("amount".to_string()),
-                        ],
-                    }],
+                        ], ret_dst: None, eth_value: None }],
                     terminator: MirTerminator::Return(None),
                 }],
             },
@@ -1573,24 +1567,19 @@ fn cpi_pda_pubkey_and_spl_helpers_emit_cleanly_in_rust_llvm_and_idl() {
                     stmts: vec![
                         MirStmt::ExternalCall {
                             target: "system_create_account".to_string(),
-                            args: vec![MirValue::Int("1000000".to_string()), MirValue::Int("82".to_string())],
-                        },
+                            args: vec![MirValue::Int("1000000".to_string()), MirValue::Int("82".to_string())], ret_dst: None, eth_value: None },
                         MirStmt::ExternalCall {
                             target: "spl_initialize_mint".to_string(),
-                            args: vec![MirValue::Int("6".to_string())],
-                        },
+                            args: vec![MirValue::Int("6".to_string())], ret_dst: None, eth_value: None },
                         MirStmt::ExternalCall {
                             target: "spl_mint_to".to_string(),
-                            args: vec![MirValue::Local("amount".to_string())],
-                        },
+                            args: vec![MirValue::Local("amount".to_string())], ret_dst: None, eth_value: None },
                         MirStmt::ExternalCall {
                             target: "spl_transfer".to_string(),
-                            args: vec![MirValue::Local("amount".to_string())],
-                        },
+                            args: vec![MirValue::Local("amount".to_string())], ret_dst: None, eth_value: None },
                         MirStmt::ExternalCall {
                             target: "spl_burn".to_string(),
-                            args: vec![MirValue::Local("amount".to_string())],
-                        },
+                            args: vec![MirValue::Local("amount".to_string())], ret_dst: None, eth_value: None },
                     ],
                     terminator: MirTerminator::Return(None),
                 }],
@@ -1779,16 +1768,13 @@ fn wave1_parity_pubkey_tag_self_transfer_cpi_bounds_and_create() {
                         args: vec![
                             MirValue::Local("amt".into()),
                             MirValue::Int("64".into()),
-                        ],
-                    },
+                        ], ret_dst: None, eth_value: None },
                     MirStmt::ExternalCall {
                         target: "spl_initialize_mint".into(),
-                        args: vec![MirValue::Local("amt".into())],
-                    },
+                        args: vec![MirValue::Local("amt".into())], ret_dst: None, eth_value: None },
                     MirStmt::ExternalCall {
                         target: "spl_transfer".into(),
-                        args: vec![MirValue::Local("amt".into())],
-                    },
+                        args: vec![MirValue::Local("amt".into())], ret_dst: None, eth_value: None },
                 ],
                 terminator: MirTerminator::Return(None),
             }],
@@ -2011,8 +1997,7 @@ fn med8_solana_spl_helpers_check_writable_and_owner_before_cpi() {
                 id: 0,
                 stmts: vec![MirStmt::ExternalCall {
                     target: "spl_mint_to".into(),
-                    args: vec![MirValue::Local("amt".into())],
-                }],
+                    args: vec![MirValue::Local("amt".into())], ret_dst: None, eth_value: None }],
                 terminator: MirTerminator::Return(None),
             }],
         }],
@@ -2211,10 +2196,10 @@ fn crit4_literal_int_seed_widths_and_crit2_address_wire_abi() {
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
-    // Exact wire ABI size: 1 + 16 (vault) + 32 (admin) + 16 (cap) = 65
-    assert!(rs.contains("let min_ix_len: usize = 1 + func") || rs.contains("if ix_len < 65 { return 9; }"));
-    assert!(rs.contains("let mut admin_pk: [u8; 32] = read_arg_pubkey(ix_data, ix_len, 17);"));
-    assert!(rs.contains("let mut cap: u128 = read_arg_u128_at(ix_data, ix_len, 49);"));
+    // Exact wire ABI size: 1 + 32 (admin) + 16 (cap) = 49 (vault is in accounts[0])
+    assert!(rs.contains("let min_ix_len: usize = 1 + func") || rs.contains("if ix_len < 49 { return 9; }"));
+    assert!(rs.contains("let mut admin_pk: [u8; 32] = read_arg_pubkey(ix_data, ix_len, 1);"));
+    assert!(rs.contains("let mut cap: u128 = read_arg_u128_at(ix_data, ix_len, 33);"));
     assert!(rs.contains("pubkey_is_zero(admin_pk.as_ptr())"));
     // Literal seed widths in Rust SBF
     assert!(rs.contains("&[1u8]"));
@@ -2225,7 +2210,7 @@ fn crit4_literal_int_seed_widths_and_crit2_address_wire_abi() {
     assert!(rs.contains("&[42u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]"));
 
     let ll = emit_llvm_ir_from_mir(&mir);
-    assert!(ll.contains("icmp sge i64 %ix_len, 65"));
+    assert!(ll.contains("icmp sge i64 %ix_len, 49"));
     assert!(ll.contains("@zork_copy_pubkey32(ptr %var_pk"));
     assert!(ll.contains("@zork_pubkey_is_zero(ptr %var_pk"));
     assert!(ll.contains("@zork_kv_set_pubkey(ptr %data, i64 %data_len"));
@@ -3481,5 +3466,166 @@ fn batch2_emit_logs_args_and_idl_includes_events_custom_errors_and_signer() {
     assert!(
         idl.contains(r#""name":"authority","type":"account<Auth>","role":"account","isMut":false,"writable":false,"isSigner":true,"signer":true"#),
         "idl signer flag mismatch: {idl}"
+    );
+}
+
+#[test]
+fn emit_utf8_logs_string_args_instead_of_hex_words_on_rs_and_ll() {
+    let mir = MirModule {
+        name: "Utf8Emit".into(),
+        version: 1,
+        events: vec![MirEvent {
+            name: "Note".into(),
+            params: vec![
+                ("tag".into(), MirType::String),
+                ("msg".into(), MirType::String),
+                ("amount".into(), MirType::Uint(64)),
+            ],
+            indexed: vec![false, false, false],
+        }],
+        errors: vec![],
+        record_seeds: std::collections::BTreeMap::new(),
+        singleton_records: std::collections::BTreeSet::new(),
+        init: None,
+        functions: vec![MirFunction {
+            name: "post".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Bool(true)),
+            params: vec![
+                ("msg".into(), MirType::String, false),
+                ("amount".into(), MirType::Uint(64), false),
+            ],
+            ret_ty: MirType::Unit,
+            blocks: vec![MirBlock {
+                id: 0,
+                stmts: vec![MirStmt::Emit {
+                    event_name: "Note".into(),
+                    args: vec![
+                        MirValue::Str("ok".into()),
+                        MirValue::Local("msg".into()),
+                        MirValue::Local("amount".into()),
+                    ],
+                }],
+                terminator: MirTerminator::Return(None),
+            }],
+        }],
+    };
+
+    let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
+    assert!(rs.contains("sol_log_bytes(b\"Note\");"), "rs must log event name:\n{rs}");
+    assert!(
+        rs.contains("sol_log_bytes(core::slice::from_raw_parts((&[111u8, 107u8]).as_ptr(), 2usize));"),
+        "rs must log string literal as UTF-8 bytes:\n{rs}"
+    );
+    assert!(
+        rs.contains("sol_log_bytes(core::slice::from_raw_parts(msg_buf.as_ptr(), msg_len));"),
+        "rs must log String param as UTF-8 bytes:\n{rs}"
+    );
+    assert!(
+        rs.contains("sol_log_u128("),
+        "rs must still log numeric event args with sol_log_u128:\n{rs}"
+    );
+
+    let ll = emit_llvm_ir_from_mir(&mir);
+    assert!(
+        ll.contains("@.zstr_0 = private unnamed_addr constant [2 x i8] c\"\\6F\\6B\"")
+            || ll.contains("@.zstr_0 = private unnamed_addr constant [2 x i8] c\"\\6f\\6b\""),
+        "ll must emit string global for Emit literal arg:\n{ll}"
+    );
+    assert!(
+        ll.contains("call void @sol_log_(ptr @.zstr_0, i64 2)"),
+        "ll must call @sol_log_ for Emit string literal arg:\n{ll}"
+    );
+    assert!(
+        ll.contains("call void @sol_log_(ptr %var_bytes_"),
+        "ll must call @sol_log_ for Emit String param arg:\n{ll}"
+    );
+    assert!(
+        ll.contains("call void @zork_log_u128(i128"),
+        "ll must still call @zork_log_u128 for numeric event args:\n{ll}"
+    );
+}
+
+#[test]
+fn emit_utf8_logs_string_storage_field_without_other_bytes_ops_on_ll() {
+    let mir = MirModule {
+        name: "FieldEmitLog".into(),
+        version: 1,
+        events: vec![MirEvent {
+            name: "Labeled".into(),
+            params: vec![("label".into(), MirType::String)],
+            indexed: vec![false],
+        }],
+        errors: vec![],
+        singleton_records: Default::default(),
+        record_seeds: Default::default(),
+        init: Some(MirFunction {
+            name: "init".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Bool(true)),
+            params: vec![
+                ("s".into(), MirType::Record("State".into()), true),
+                ("label".into(), MirType::String, false),
+            ],
+            ret_ty: MirType::Unit,
+            blocks: vec![MirBlock {
+                id: 0,
+                stmts: vec![MirStmt::Assign {
+                    target: MirValue::Field {
+                        base: "s".into(),
+                        field: "label".into(),
+                    },
+                    value: MirValue::Local("label".into()),
+                }],
+                terminator: MirTerminator::Return(None),
+            }],
+        }),
+        functions: vec![MirFunction {
+            name: "announce".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Bool(true)),
+            params: vec![("s".into(), MirType::Record("State".into()), true)],
+            ret_ty: MirType::Unit,
+            blocks: vec![MirBlock {
+                id: 0,
+                stmts: vec![MirStmt::Emit {
+                    event_name: "Labeled".into(),
+                    args: vec![MirValue::Field {
+                        base: "s".into(),
+                        field: "label".into(),
+                    }],
+                }],
+                terminator: MirTerminator::Return(None),
+            }],
+        }],
+    };
+
+    let ll = emit_llvm_ir_from_mir(&mir);
+    let announce_start = ll
+        .find("fn_announce(")
+        .or_else(|| ll.find("announce("))
+        .expect("announce fn must exist in LLVM IR");
+    let announce_body = &ll[announce_start..];
+    let announce_end = announce_body.find("\n}\n").unwrap_or(announce_body.len());
+    let announce_fn = &announce_body[..announce_end];
+    assert!(
+        announce_fn.contains("call void @sol_log_(ptr %bytes_tmp_a"),
+        "announce must allocate bytes_tmp_a and call @sol_log_ for String storage field Emit:\n{announce_fn}"
+    );
+    assert!(
+        !announce_fn.contains("call void @zork_log_u128("),
+        "announce must NOT fall back to @zork_log_u128 for String storage field:\n{announce_fn}"
     );
 }

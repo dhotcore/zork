@@ -599,7 +599,12 @@ fn emit_yul_stmt(
                 ));
             }
         }
-        MirStmt::ExternalCall { target, args } => {
+        MirStmt::ExternalCall {
+            target,
+            args,
+            ret_dst,
+            eth_value,
+        } => {
             let resolved = resolve_external_call(target, args, func_name, env.type_info, env.rec_params);
             let callee = resolved.callee.as_ref().unwrap_or_else(|| {
                 panic!("EVM backend: external call '{target}' is missing an explicit callee address")
@@ -617,6 +622,11 @@ fn emit_yul_stmt(
                     .is_some_and(|t| is_dynamic_abi_type(&t));
                 is_dyn && !matches!(arg, MirValue::Str(_))
             });
+            if let Some(dst) = ret_dst {
+                if declared_locals.insert(dst.clone()) {
+                    out.push_str(&format!("{indent}let arg_{dst} := 0\n"));
+                }
+            }
             out.push_str(&format!("{indent}{{ // external call: {sig}\n"));
             out.push_str(&format!("{indent}  let _to := {callee_expr}\n"));
             out.push_str(&format!("{indent}  mstore(0x{base:x}, shl(224, 0x{sel:08x}))\n"));
@@ -729,18 +739,40 @@ fn emit_yul_stmt(
             } else {
                 format!("{}", 4 + tail_off)
             };
+            let ret_size = if ret_dst.is_some() { 32 } else { 0 };
             if env.is_action || in_init {
+                let val_expr = if let Some(ev) = eth_value {
+                    let ve = emit_val(ev, env, layout, in_init);
+                    out.push_str(&format!("{indent}  let _val := {ve}\n"));
+                    "_val"
+                } else {
+                    "0"
+                };
+                if ret_dst.is_some() {
+                    out.push_str(&format!("{indent}  mstore(0, 0)\n"));
+                }
                 out.push_str(&format!(
-                    "{indent}  let _ok := call(gas(), _to, 0, 0x{base:x}, {in_len_expr}, 0, 0)\n"
+                    "{indent}  let _ok := call(gas(), _to, {val_expr}, 0x{base:x}, {in_len_expr}, 0, {ret_size})\n"
                 ));
             } else {
+                if eth_value.is_some() {
+                    panic!(
+                        "EVM backend: external call '{target}' in view '{func_name}' cannot forward ETH value"
+                    );
+                }
+                if ret_dst.is_some() {
+                    out.push_str(&format!("{indent}  mstore(0, 0)\n"));
+                }
                 out.push_str(&format!(
-                    "{indent}  let _ok := staticcall(gas(), _to, 0x{base:x}, {in_len_expr}, 0, 0)\n"
+                    "{indent}  let _ok := staticcall(gas(), _to, 0x{base:x}, {in_len_expr}, 0, {ret_size})\n"
                 ));
             }
             out.push_str(&format!(
                 "{indent}  if iszero(_ok) {{ returndatacopy(0, 0, returndatasize()) revert(0, returndatasize()) }}\n"
             ));
+            if let Some(dst) = ret_dst {
+                out.push_str(&format!("{indent}  arg_{dst} := mload(0)\n"));
+            }
             out.push_str(&format!("{indent}}}\n"));
         }
         MirStmt::Create { type_name } => {
@@ -950,6 +982,7 @@ fn emit_yul_fn_body(
                     ..
                 } => Some(n),
                 MirStmt::CheckedBinOp { dst, .. } => Some(dst),
+                MirStmt::ExternalCall { ret_dst, .. } => ret_dst.as_ref(),
                 _ => None,
             };
             if let Some(name) = name_opt {
@@ -1064,7 +1097,19 @@ pub fn validate_evm_mir(mir: &MirModule) -> Result<(), String> {
         let param_names: HashSet<&str> = func.params.iter().map(|(n, _, _)| n.as_str()).collect();
         for bb in &func.blocks {
             for stmt in &bb.stmts {
-                if let MirStmt::ExternalCall { target, args } = stmt {
+                if let MirStmt::ExternalCall {
+                    target,
+                    args,
+                    eth_value,
+                    ..
+                } = stmt
+                {
+                    if eth_value.is_some() && !func.is_action && !in_init {
+                        return Err(format!(
+                            "EVM backend: external call '{target}' in view '{}' cannot forward ETH value (staticcall cannot transfer value)",
+                            func.name
+                        ));
+                    }
                     let resolved = resolve_external_call(target, args, &func.name, &type_info, &rec_params);
                     if resolved.callee.is_none() {
                         return Err(format!(
@@ -1395,6 +1440,8 @@ pub fn emit_yul_from_mir_with_options(mir: &MirModule, use_transient_guard: bool
                             &fn_singleton_params,
                         );
                         if references_non_singleton_param {
+                            // Chainlink's parameterless checkUpkeep(bytes) has no record ID in scope,
+                            // so per-record `when` conditions cannot be evaluated here (W0203).
                             time_ok
                         } else {
                             let param_names = HashSet::new();

@@ -5,13 +5,13 @@ contract ProdToken
     owner: Address
     amount: Amount<u128, decimals: 6>
 
-  entity TokenConfig
+  singleton entity TokenConfig
     admin: Address
     paused: Bool = false
     total_supply: Amount<u128, decimals: 6> = 0
     max_supply: Amount<u128, decimals: 6> = 1000000
 
-  entity Ledger
+  singleton entity Ledger
     balances: Dict<Address, Amount<u128, decimals: 6>>
     allowances: Dict<Address, Dict<Address, Amount<u128, decimals: 6>>>
 

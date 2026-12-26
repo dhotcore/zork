@@ -5,7 +5,7 @@ contract StdToken
     owner: Address
     amount: Amount<u128, decimals: 6>
 
-  entity Supply
+  singleton entity Supply
     authority: Address
     total: Amount<u128, decimals: 6> = 0
 

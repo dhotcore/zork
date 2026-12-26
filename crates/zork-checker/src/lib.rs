@@ -47,8 +47,9 @@ pub fn check_zero_transfer_warnings(program: &Program) -> Vec<Diagnostic> {
 }
 
 /// Emits `Severity::Warning` diagnostics for metadata-only constructs
-/// (`upgradeable by` -> `W0201`, `@attr(...)` -> `W0202`) that are parsed and
-/// preserved as metadata without backend codegen. Never fails compilation.
+/// (`upgradeable by` -> `W0201`, `@attr(...)` -> `W0202`) and EVM
+/// `checkUpkeep` limitations (`automated ... when <per-record>` -> `W0203`).
+/// Never fails compilation.
 pub fn check_metadata_warnings(program: &Program) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for contract in &program.contracts {
@@ -74,8 +75,78 @@ pub fn check_metadata_warnings(program: &Program) -> Vec<Diagnostic> {
                 span: contract.span,
             });
         }
+        let mut non_singleton_records: HashSet<&str> = HashSet::new();
+        let mut actions: Vec<&ActionDecl> = Vec::new();
+        for item in &contract.items {
+            match item {
+                ContractItem::Entity(e) if !e.is_singleton => {
+                    non_singleton_records.insert(e.name.as_str());
+                }
+                ContractItem::Resource(r) => {
+                    non_singleton_records.insert(r.name.as_str());
+                }
+                ContractItem::Action(a) => actions.push(a),
+                _ => {}
+            }
+        }
+        for action in actions {
+            if let Some(auto) = &action.automated {
+                if let Some(cond) = &auto.condition {
+                    let record_params: HashSet<&str> = action
+                        .params
+                        .iter()
+                        .filter(|p| non_singleton_records.contains(p.ty.name.as_str()))
+                        .map(|p| p.name.as_str())
+                        .collect();
+                    if expr_references_any_ident(cond, &record_params) {
+                        diags.push(Diagnostic {
+                            severity: Severity::Warning,
+                            code: "W0203",
+                            message: format!(
+                                "automated action '{}.{}' has a 'when' condition referencing a non-singleton record parameter; EVM checkUpkeep(bytes) has no record ID and will only check the time interval (mark the entity 'singleton' to evaluate the condition in checkUpkeep)",
+                                contract.name, action.name
+                            ),
+                            span: auto.span,
+                        });
+                    }
+                }
+            }
+        }
     }
     diags
+}
+
+fn expr_references_any_ident(expr: &Expr, names: &HashSet<&str>) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    match expr {
+        Expr::Ident(name, _) => names.contains(name.as_str()),
+        Expr::FieldAccess { base, .. } => expr_references_any_ident(base, names),
+        Expr::Index { base, index, .. } => {
+            expr_references_any_ident(base, names) || expr_references_any_ident(index, names)
+        }
+        Expr::Binary { left, right, .. } => {
+            expr_references_any_ident(left, names) || expr_references_any_ident(right, names)
+        }
+        Expr::Not(inner, _) | Expr::Old(inner, _) => expr_references_any_ident(inner, names),
+        Expr::Call { args, value, .. } => {
+            args.iter().any(|a| expr_references_any_ident(a, names))
+                || value
+                    .as_deref()
+                    .is_some_and(|v| expr_references_any_ident(v, names))
+        }
+        Expr::DictLiteral { entries, .. } => entries
+            .iter()
+            .any(|(k, v)| expr_references_any_ident(k, names) || expr_references_any_ident(v, names)),
+        Expr::Caller(_)
+        | Expr::Owner(_)
+        | Expr::Int(_, _)
+        | Expr::Decimal(_, _)
+        | Expr::Str(_, _)
+        | Expr::Bool(_, _)
+        | Expr::Hex(_, _) => false,
+    }
 }
 
 pub fn check_contract(contract: &Contract) -> Result<ZirModule, Vec<Diagnostic>> {
@@ -1086,7 +1157,7 @@ fn check_stmts_recursive(
                     });
                 }
             }
-            Stmt::Call { args, span, .. } => {
+            Stmt::Call { args, value, span, .. } => {
                 if mode == StmtMode::View {
                     diags.push(Diagnostic {
                         severity: Severity::Error,
@@ -1102,6 +1173,10 @@ fn check_stmts_recursive(
                 for arg in args {
                     check_expr_dict_indexes(arg, env, diags);
                     check_expr_decimals(arg, env, fn_name, diags);
+                }
+                if let Some(ev) = value {
+                    check_expr_dict_indexes(ev, env, diags);
+                    check_expr_decimals(ev, env, fn_name, diags);
                 }
                 *saw_interaction = true;
             }

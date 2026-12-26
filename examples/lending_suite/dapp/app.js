@@ -381,7 +381,7 @@
     const hex = bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
     $("solPayloadHex").textContent =
       `// Sample Solana ix_data (${bytes.length} bytes)\n` +
-      `// Layout: [disc: u8] [record_ids: 16B LE each] [args: pubkey=32B, int=16B LE, str/bytes=u32+UTF8]\n` +
+      `// Layout: [disc: u8] [args: pubkey=32B, int=16B LE, str/bytes=u32+UTF8] (Record params passed in accounts[], 0B in ix_data)\n` +
       `0x${hex}`;
   }
 

@@ -153,6 +153,11 @@ pub fn analyze_source_with_uri(
                     out.push((d.code.to_string(), d.message, sl, sc, el, ec));
                 }
             }
+            for w in zork_checker::check_metadata_warnings(&prog) {
+                let (sl, sc) = offset_to_line_col(text, w.span.start);
+                let (el, ec) = offset_to_line_col(text, w.span.end.max(w.span.start + 1));
+                out.push((w.code.to_string(), w.message, sl, sc, el, ec));
+            }
         }
     }
     out
@@ -415,8 +420,9 @@ fn build_diagnostics_notification(uri: &str, text: &str) -> String {
     let items: Vec<String> = diags
         .into_iter()
         .map(|(code, msg, sl, sc, el, ec)| {
+            let severity = if code.starts_with('W') { 2 } else { 1 };
             format!(
-                r#"{{"range":{{"start":{{"line":{sl},"character":{sc}}},"end":{{"line":{el},"character":{ec}}}}},"severity":1,"code":"{}","source":"zork-lsp","message":"{}"}}"#,
+                r#"{{"range":{{"start":{{"line":{sl},"character":{sc}}},"end":{{"line":{el},"character":{ec}}}}},"severity":{severity},"code":"{}","source":"zork-lsp","message":"{}"}}"#,
                 json_escape(&code),
                 json_escape(&msg)
             )
@@ -750,5 +756,32 @@ mod tests {
 
         let (_, exit) = handle_message(r#"{"jsonrpc":"2.0","method":"exit"}"#, &mut docs);
         assert!(exit);
+    }
+
+    #[test]
+    fn surfaces_w0201_and_w0202_metadata_warnings_with_warning_severity() {
+        let src = "contract MetaWarn\n  @reentrancy_guard\n  upgradeable by owner\n  entity State\n    x: u64\n";
+        let diags = analyze_source(src);
+        assert!(
+            diags.iter().any(|(code, ..)| code == "W0201"),
+            "expected W0201 warning from analyze_source, got: {diags:?}"
+        );
+        assert!(
+            diags.iter().any(|(code, ..)| code == "W0202"),
+            "expected W0202 warning from analyze_source, got: {diags:?}"
+        );
+
+        let mut docs = HashMap::new();
+        let open_msg = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///meta_warn.zork","text":"contract MetaWarn\n  @custom_attr\n  upgradeable by owner\n  entity State\n    x: u64\n"}}}"#;
+        let (notif, _) = handle_message(open_msg, &mut docs);
+        let notif = notif.expect("didOpen must return diagnostics notification");
+        assert!(
+            notif.contains(r#""code":"W0201""#) && notif.contains(r#""severity":2"#),
+            "expected W0201 with LSP severity 2, got: {notif}"
+        );
+        assert!(
+            notif.contains(r#""code":"W0202""#),
+            "expected W0202 in diagnostics notification, got: {notif}"
+        );
     }
 }

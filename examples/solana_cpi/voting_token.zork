@@ -1,7 +1,7 @@
 contract VotingToken
   version 1
 
-  entity TokenState
+  singleton entity TokenState
     total_supply: u64
     balances: Dict<Address, u64>
 

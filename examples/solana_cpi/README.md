@@ -78,13 +78,13 @@ action distribute_votes(d: mut DaoState, recipient: Address, amount: u64)
   requires amount > 0
   does
     d.total_distributed = d.total_distributed + amount
-    call voting_token_mint(0, 0, recipient, amount)
+    call voting_token_mint(0, recipient, amount)
 
 action transfer_via_cpi(d: mut DaoState, sender: Address, recipient: Address, amount: u64)
   by owner
   requires amount > 0
   does
-    call voting_token_transfer(1, 0, sender, recipient, amount)
+    call voting_token_transfer(1, sender, recipient, amount)
 
 action check_token_owner(d: mut DaoState)
   by owner

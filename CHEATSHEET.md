@@ -76,8 +76,8 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 
 | Zork Construct | On EVM (`zork-backend-evm`) | On Solana (`zork-backend-solana`) |
 |---|---|---|
-| `singleton entity Config` | Fields bound directly to fixed storage slots; **omits `bytes32` record ID** from ABI, selectors, and calldata (MetaMask / ERC-20 ready). Cannot pass two params of the same singleton (`E0220`). | Normal account/KV record layout (Solana unaffected by `singleton`). |
-| `entity Pool` | Passed by `bytes32` record ID; field slots allocated deterministically via `StorageLayout`. | Stored in 128-bit dual-hash KV store (`const_hash_key_128`, FNV-1a + SplitMix, lowest bit `1`). |
+| `singleton entity Config` | Fields bound directly to fixed storage slots; **omits `bytes32` record ID** from ABI, selectors, and calldata (MetaMask / ERC-20 ready). Cannot pass two params of the same singleton (`E0220`). | Passed in `accounts[]` (0 bytes in `ix_data`); bound to fixed key `0u128` inside the KV store. |
+| `entity Pool` | Passed by `bytes32` record ID; field slots allocated deterministically via `StorageLayout`. | Passed in `accounts[]` (0 bytes in `ix_data`); bound to `hash_pubkey(acct_infos[rec_idx].key)` inside the 128-bit dual-hash KV store (`const_hash_key_128`, FNV-1a + SplitMix, lowest bit `1`). |
 | `entity DaoState` + `seed ["dao_state"]` | Parsed and ignored on EVM. | Validates `accounts[0]` matches `find_program_address(["dao_state"], program_id)` (`Custom(19)` on mismatch); reuses PDA + bump for `sol_invoke_signed_c`. Exported in `.idl.json`. |
 | `resource TokenBalance` | Linear value semantics enforced at compile time (`E0203`, `E0208`); fields stored in slots like entities. | Same linear checks at compile time; 128-bit KV storage at runtime. |
 | `Dict<K, V>` / `Map<K, V>` | Keccak-256 keyed EVM mappings (exact aliases; supports nested `Dict<K1, Dict<K2, V>>`). ABI fallback type `bytes32`. | 128-bit `hash_combine_128` keys, including `Map<_, String>` / `Map<_, Bytes>`. |

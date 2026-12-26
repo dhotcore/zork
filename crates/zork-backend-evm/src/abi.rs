@@ -120,9 +120,12 @@ impl StorageLayout {
                             self.preallocate_val(arg, &rec_params);
                         }
                     }
-                    MirStmt::ExternalCall { args, .. } => {
+                    MirStmt::ExternalCall { args, eth_value, .. } => {
                         for arg in args {
                             self.preallocate_val(arg, &rec_params);
+                        }
+                        if let Some(ev) = eth_value {
+                            self.preallocate_val(ev, &rec_params);
                         }
                     }
                 }

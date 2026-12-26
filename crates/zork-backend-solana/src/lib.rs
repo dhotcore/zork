@@ -189,6 +189,7 @@ fn literal_int_seed_bytes(num: &str) -> Vec<u8> {
 
 fn param_wire_size(ty: &MirType) -> usize {
     match ty {
+        MirType::Record(_) => 0,
         MirType::Address => 32,
         _ => 16,
     }
@@ -543,6 +544,11 @@ fn func_has_bytes_ops(func: &MirFunction, ty_info: &FunctionTypeInfo<'_>) -> boo
                 {
                     return true;
                 }
+                MirStmt::Emit { args, .. }
+                    if args.iter().any(|a| mir_value_mentions_bytes(a, ty_info)) =>
+                {
+                    return true;
+                }
                 _ => {}
             }
         }
@@ -597,6 +603,11 @@ fn collect_str_lits_from_func(func: &MirFunction, map: &mut BTreeMap<String, (St
                 MirStmt::CheckedBinOp { lhs, rhs, .. } => {
                     collect_str_lits_from_val(lhs, map);
                     collect_str_lits_from_val(rhs, map);
+                }
+                MirStmt::Emit { args, .. } => {
+                    for arg in args {
+                        collect_str_lits_from_val(arg, map);
+                    }
                 }
                 _ => {}
             }
@@ -796,12 +807,16 @@ fn propagate_expected_map_value(
 struct ModuleTypeInfo {
     field_types: BTreeMap<(String, String), MirType>,
     destroyed_records: BTreeSet<String>,
+    singleton_records: BTreeSet<String>,
+    seeded_records: BTreeSet<String>,
 }
 
 impl ModuleTypeInfo {
     fn from_mir(mir: &MirModule) -> Self {
         let mut field_types: BTreeMap<(String, String), MirType> = BTreeMap::new();
         let mut destroyed_records: BTreeSet<String> = BTreeSet::new();
+        let singleton_records = mir.singleton_records.clone();
+        let seeded_records: BTreeSet<String> = mir.record_seeds.keys().cloned().collect();
 
         let all_fns = mir.init.iter().chain(mir.functions.iter());
         for func in all_fns.clone() {
@@ -984,6 +999,8 @@ impl ModuleTypeInfo {
         Self {
             field_types,
             destroyed_records,
+            singleton_records,
+            seeded_records,
         }
     }
 }
@@ -1762,12 +1779,25 @@ fn emit_rust_stmt(
         }
         MirStmt::Emit { event_name, args } => {
             out.push_str(&format!("                sol_log_bytes(b\"{event_name}\");\n"));
-            for arg in args {
-                let arg_expr = emit_rust_value(arg, record_types, locals, ty_info);
-                out.push_str(&format!("                sol_log_u128({arg_expr});\n"));
+            for (ai, arg) in args.iter().enumerate() {
+                if let Some((setup, ptr_expr, len_expr)) = emit_rust_bytes_parts(
+                    arg,
+                    record_types,
+                    locals,
+                    ty_info,
+                    &format!("_emit_buf_{ai}"),
+                    &format!("_emit_len_{ai}"),
+                ) {
+                    out.push_str(&format!(
+                        "                {{ {setup}sol_log_bytes(core::slice::from_raw_parts({ptr_expr}, {len_expr})); }}\n"
+                    ));
+                } else {
+                    let arg_expr = emit_rust_value(arg, record_types, locals, ty_info);
+                    out.push_str(&format!("                sol_log_u128({arg_expr});\n"));
+                }
             }
         }
-        MirStmt::ExternalCall { target, args } => {
+        MirStmt::ExternalCall { target, args, .. } => {
             let lower_args: Vec<String> = args
                 .iter()
                 .map(|a| emit_rust_value(a, record_types, locals, ty_info))
@@ -1898,8 +1928,40 @@ fn emit_rust_function(
          ) -> u64 {{\n"
     ));
 
+    // Verify minimum account count before binding record parameters from acct_infos.
+    // If the first record param is a PDA (has `seed [...]`), it IS the KV state account at acct_infos[0]
+    // so record params map to acct_infos[rec_idx]. Otherwise acct_infos[0] is reserved for the shared
+    // KV state buffer, so record params map to acct_infos[1 + rec_idx] consistently across all functions.
+    let first_rec_is_pda = func
+        .params
+        .iter()
+        .find_map(|(_, ty, _)| match ty {
+            MirType::Record(r) => Some(mod_info.seeded_records.contains(r)),
+            _ => None,
+        })
+        .unwrap_or(false);
+    let rec_base: usize = if first_rec_is_pda { 0 } else { 1 };
+    let min_accounts = func
+        .params
+        .iter()
+        .filter_map(|(_, ty, _)| match ty {
+            MirType::Record(r) => Some(r),
+            _ => None,
+        })
+        .enumerate()
+        .filter(|(_, r)| !mod_info.singleton_records.contains(*r))
+        .map(|(rec_idx, _)| rec_base + rec_idx + 1)
+        .max()
+        .unwrap_or(0);
+    if min_accounts > 0 {
+        out.push_str(&format!(
+            "    if num_accounts < {min_accounts} {{ return 1; }}\n"
+        ));
+    }
+
     // Strict instruction length bounds check (no silent zero-padding on truncated ix_data)
-    // Wire ABI: discriminant (1 byte), then params:
+    // Wire ABI: discriminant (1 byte), then non-record params:
+    //   Record = 0 bytes (passed in accounts[]; singleton -> 0u128, non-singleton -> hash_pubkey(acct_infos[rec_base + rec_idx].key))
     //   Address = 32 bytes raw pubkey
     //   String / Bytes = Borsh u32 LE length + raw bytes (max MAX_BYTES_LEN)
     //   scalars = 16 bytes LE u128
@@ -1907,9 +1969,21 @@ fn emit_rust_function(
     if func_has_dynamic_params(func) {
         out.push_str("    let mut _ix_off: usize = 1;\n");
         out.push_str("    if ix_len < 1 { return 9; }\n");
+        let mut rec_idx: usize = 0;
         for (name, pty, _) in &func.params {
             let ident = sanitize_ident(name);
             match pty {
+                MirType::Record(rec_name) => {
+                    if mod_info.singleton_records.contains(rec_name) {
+                        out.push_str(&format!("    let mut {ident}: u128 = 0;\n"));
+                    } else {
+                        let acct_slot = rec_base + rec_idx;
+                        out.push_str(&format!(
+                            "    let mut {ident}: u128 = hash_pubkey((*acct_infos.add({acct_slot})).key);\n"
+                        ));
+                    }
+                    rec_idx += 1;
+                }
                 MirType::Address => {
                     out.push_str(&format!(
                         "    let _arg_end = match _ix_off.checked_add(32) {{ Some(v) if v <= ix_len => v, _ => return 9 }};\n\
@@ -1956,12 +2030,23 @@ fn emit_rust_function(
         let min_ix_len: usize = 1 + func.params.iter().map(|(_, ty, _)| param_wire_size(ty)).sum::<usize>();
         out.push_str(&format!("    if ix_len < {min_ix_len} {{ return 9; }}\n"));
 
-        // Bind function parameters from instruction_data[1..]
-        // before auth checks so expressions like `by config.owner` can read record ID params.
+        // Bind record parameters from accounts[] (singleton -> 0u128, non-singleton -> hash_pubkey)
+        // and non-record parameters from instruction_data[1..] before auth checks.
         let mut param_off: usize = 1;
+        let mut rec_idx: usize = 0;
         for (name, pty, _) in &func.params {
             let ident = sanitize_ident(name);
-            if matches!(pty, MirType::Address) {
+            if let MirType::Record(rec_name) = pty {
+                if mod_info.singleton_records.contains(rec_name) {
+                    out.push_str(&format!("    let mut {ident}: u128 = 0;\n"));
+                } else {
+                    let acct_slot = rec_base + rec_idx;
+                    out.push_str(&format!(
+                        "    let mut {ident}: u128 = hash_pubkey((*acct_infos.add({acct_slot})).key);\n"
+                    ));
+                }
+                rec_idx += 1;
+            } else if matches!(pty, MirType::Address) {
                 out.push_str(&format!(
                     "    let mut {ident}_pk: [u8; 32] = read_arg_pubkey(ix_data, ix_len, {param_off});\n\
                      \x20   let mut {ident}: u128 = hash_pubkey({ident}_pk.as_ptr());\n"
@@ -2056,16 +2141,6 @@ fn emit_rust_function(
         out.push_str("    if kv_get(data, data_len, INIT_KEY) != 0 { return 5; }\n");
         out.push_str("    { let _rc = kv_set_pubkey(data, data_len, OWNER_KEY, &*(caller_pk as *const [u8; 32])); if _rc != 0 { return _rc; } }\n");
     } else {
-        let min_accounts = func
-            .params
-            .iter()
-            .filter(|(_, ty, _)| matches!(ty, MirType::Record(_)))
-            .count();
-        if min_accounts > 0 {
-            out.push_str(&format!(
-                "    if num_accounts < {min_accounts} {{ return 1; }}\n"
-            ));
-        }
         if requires_init {
             out.push_str("    if kv_get(data, data_len, INIT_KEY) == 0 { return 18; }\n");
         }
@@ -2258,6 +2333,8 @@ struct LlvmLowerCtx {
     record_types: BTreeMap<String, String>,
     var_types: BTreeMap<String, MirType>,
     field_types: BTreeMap<(String, String), MirType>,
+    singleton_records: BTreeSet<String>,
+    seeded_records: BTreeSet<String>,
     local_slots: BTreeMap<String, String>,
     local_pk_slots: BTreeMap<String, String>,
     local_bytes_slots: BTreeMap<String, (String, String)>,
@@ -2287,6 +2364,8 @@ impl LlvmLowerCtx {
             record_types,
             var_types,
             field_types: mod_info.field_types.clone(),
+            singleton_records: mod_info.singleton_records.clone(),
+            seeded_records: mod_info.seeded_records.clone(),
             local_slots: BTreeMap::new(),
             local_pk_slots: BTreeMap::new(),
             local_bytes_slots: BTreeMap::new(),
@@ -3235,8 +3314,29 @@ impl LlvmLowerCtx {
                     ));
                 }
                 for arg in args {
-                    let arg_v = self.lower_val(out, arg);
-                    out.push_str(&format!("  call void @zork_log_u128(i128 {arg_v})\n"));
+                    let bytes_pair = if let MirValue::Str(s) = arg {
+                        self.str_globals
+                            .get(s)
+                            .map(|(sym, len)| (sym.clone(), len.to_string()))
+                    } else if let Some(ba) = self.bytes_tmp_a.clone() {
+                        self.lower_bytes_val(out, arg, &ba)
+                    } else {
+                        None
+                    };
+                    if let Some((bptr, blen)) = bytes_pair {
+                        if self.sbf_v3_syscalls {
+                            out.push_str(&format!(
+                                "  call void inttoptr (i64 {SYSCALL_SOL_LOG} to ptr)(ptr {bptr}, i64 {blen})\n"
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "  call void @sol_log_(ptr {bptr}, i64 {blen})\n"
+                            ));
+                        }
+                    } else {
+                        let arg_v = self.lower_val(out, arg);
+                        out.push_str(&format!("  call void @zork_log_u128(i128 {arg_v})\n"));
+                    }
                 }
             }
             MirStmt::Destroy { target } => {
@@ -3309,7 +3409,7 @@ impl LlvmLowerCtx {
                 out.push_str(&format!("  {rc} = call i64 @zork_kv_set(ptr %data, i64 %data_len, i128 {ck}, i128 {next})\n"));
                 self.check_rc(out, &rc);
             }
-            MirStmt::ExternalCall { target, args } => {
+            MirStmt::ExternalCall { target, args, .. } => {
                 let lowered_args: Vec<String> = args.iter().map(|a| self.lower_val(out, a)).collect();
                 let t = target.as_str();
                 if t == "external_hook" {
@@ -3543,6 +3643,38 @@ impl LlvmLowerCtx {
         if func.params.is_empty() {
             return;
         }
+        let first_rec_is_pda = func
+            .params
+            .iter()
+            .find_map(|(_, ty, _)| match ty {
+                MirType::Record(r) => Some(self.seeded_records.contains(r)),
+                _ => None,
+            })
+            .unwrap_or(false);
+        let rec_base: i64 = if first_rec_is_pda { 0 } else { 1 };
+        let min_accounts = func
+            .params
+            .iter()
+            .filter_map(|(_, ty, _)| match ty {
+                MirType::Record(r) => Some(r),
+                _ => None,
+            })
+            .enumerate()
+            .filter(|(_, r)| !self.singleton_records.contains(*r))
+            .map(|(rec_idx, _)| rec_base + (rec_idx as i64) + 1)
+            .max()
+            .unwrap_or(0);
+        if min_accounts > 0 {
+            let accts_ok = self.fresh("accts_ok");
+            let ok_lbl = format!("accts_pass_{tag}");
+            let fail_lbl = format!("accts_err_{tag}");
+            out.push_str(&format!(
+                "  {accts_ok} = icmp sge i64 %num_accounts, {min_accounts}\n"
+            ));
+            out.push_str(&format!("  br i1 {accts_ok}, label %{ok_lbl}, label %{fail_lbl}\n"));
+            out.push_str(&format!("{fail_lbl}:\n  ret i64 1\n"));
+            out.push_str(&format!("{ok_lbl}:\n"));
+        }
         if func_has_dynamic_params(func) {
             let ok0 = self.fresh("ix_ok0");
             let ok0_lbl = format!("ix_pass0_{tag}");
@@ -3553,8 +3685,26 @@ impl LlvmLowerCtx {
             out.push_str(&format!("{ok0_lbl}:\n"));
             let off_slot = "%ix_off_slot".to_string();
             out.push_str(&format!("  store i64 1, ptr {off_slot}, align 1\n"));
+            let mut rec_idx: i64 = 0;
             for (name, pty, _) in &func.params {
                 match pty {
+                    MirType::Record(rec_name) => {
+                        if let Some(slot) = self.local_slots.get(name).cloned() {
+                            if self.singleton_records.contains(rec_name) {
+                                out.push_str(&format!("  store i128 0, ptr {slot}, align 1\n"));
+                            } else {
+                                let acct_off = (rec_base + rec_idx) * 56;
+                                let ap = self.fresh("rec_ai");
+                                let ak = self.fresh("rec_pk");
+                                let ah = self.fresh("rec_h");
+                                out.push_str(&format!("  {ap} = getelementptr i8, ptr %acct_infos, i64 {acct_off}\n"));
+                                out.push_str(&format!("  {ak} = load ptr, ptr {ap}, align 8\n"));
+                                out.push_str(&format!("  {ah} = call i128 @zork_hash_pubkey(ptr {ak})\n"));
+                                out.push_str(&format!("  store i128 {ah}, ptr {slot}, align 1\n"));
+                            }
+                        }
+                        rec_idx += 1;
+                    }
                     MirType::String | MirType::Bytes => {
                         let (bslot, lslot) = self
                             .local_bytes_slots
@@ -3667,7 +3817,26 @@ impl LlvmLowerCtx {
         out.push_str(&format!("{fail_lbl}:\n  ret i64 9\n"));
         out.push_str(&format!("{ok_lbl}:\n"));
         let mut off: usize = 1;
+        let mut rec_idx: i64 = 0;
         for (name, pty, _) in &func.params {
+            if let MirType::Record(rec_name) = pty {
+                if let Some(slot) = self.local_slots.get(name).cloned() {
+                    if self.singleton_records.contains(rec_name) {
+                        out.push_str(&format!("  store i128 0, ptr {slot}, align 1\n"));
+                    } else {
+                        let acct_off = (rec_base + rec_idx) * 56;
+                        let ap = self.fresh("rec_ai");
+                        let ak = self.fresh("rec_pk");
+                        let ah = self.fresh("rec_h");
+                        out.push_str(&format!("  {ap} = getelementptr i8, ptr %acct_infos, i64 {acct_off}\n"));
+                        out.push_str(&format!("  {ak} = load ptr, ptr {ap}, align 8\n"));
+                        out.push_str(&format!("  {ah} = call i128 @zork_hash_pubkey(ptr {ak})\n"));
+                        out.push_str(&format!("  store i128 {ah}, ptr {slot}, align 1\n"));
+                    }
+                }
+                rec_idx += 1;
+                continue;
+            }
             if let Some(slot) = self.local_slots.get(name).cloned() {
                 let aptr = self.fresh("arg_ptr");
                 out.push_str(&format!(
@@ -5633,21 +5802,6 @@ entry:
         let fn_pda_pre = emit_llvm_pda_allocas(&mut out, &mut ctx, &fn_pda_checks, &all_lit_globals);
         ctx.decode_params(&mut out, func, &idx.to_string());
         emit_llvm_pda_checks(&mut out, &mut ctx, &fn_pda_checks, &fn_pda_pre, &all_lit_globals, sbf_v3_syscalls);
-
-        // Verify minimum account count
-        let min_accounts = func
-            .params
-            .iter()
-            .filter(|(_, ty, _)| matches!(ty, zork_ir::mir::MirType::Record(_)))
-            .count() as i64;
-        if min_accounts > 0 {
-            out.push_str(&format!(
-                "  %enough_accts = icmp sge i64 %num_accounts, {min_accounts}\n"
-            ));
-            out.push_str(&format!("  br i1 %enough_accts, label %init_chk_{idx}, label %err_accts_{idx}\n"));
-            out.push_str(&format!("err_accts_{idx}:\n  ret i64 1\n"));
-            out.push_str(&format!("init_chk_{idx}:\n"));
-        }
 
         // Verify contract initialized when mir.init.is_some()
         if has_init {

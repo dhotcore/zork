@@ -1342,8 +1342,7 @@ fn emits_external_call_payable_and_dynamic_string_storage() {
                     id: 0,
                     stmts: vec![MirStmt::ExternalCall {
                         target: "set_val".into(),
-                        args: vec![MirValue::Local("callee".into()), MirValue::Local("v".into())],
-                    }],
+                        args: vec![MirValue::Local("callee".into()), MirValue::Local("v".into())], ret_dst: None, eth_value: None }],
                     terminator: MirTerminator::Return(None),
                 }],
             },
@@ -1361,8 +1360,7 @@ fn emits_external_call_payable_and_dynamic_string_storage() {
                     id: 0,
                     stmts: vec![MirStmt::ExternalCall {
                         target: "get_val".into(),
-                        args: vec![MirValue::Local("callee".into())],
-                    }],
+                        args: vec![MirValue::Local("callee".into())], ret_dst: None, eth_value: None }],
                     terminator: MirTerminator::Return(None),
                 }],
             },
@@ -1618,8 +1616,7 @@ fn med_new_2_external_call_without_callee_panics() {
                 id: 0,
                 stmts: vec![MirStmt::ExternalCall {
                     target: "foo".into(),
-                    args: vec![MirValue::Local("x".into())],
-                }],
+                    args: vec![MirValue::Local("x".into())], ret_dst: None, eth_value: None }],
                 terminator: MirTerminator::Return(None),
             }],
         }],
@@ -1914,8 +1911,7 @@ fn validate_evm_mir_rejects_missing_callee_without_panic() {
                 id: 0,
                 stmts: vec![MirStmt::ExternalCall {
                     target: "system_create_account".into(),
-                    args: vec![MirValue::Int("100".into())],
-                }],
+                    args: vec![MirValue::Int("100".into())], ret_dst: None, eth_value: None }],
                 terminator: MirTerminator::Return(None),
             }],
         }],
@@ -2017,8 +2013,7 @@ fn abi_includes_upkeep_for_automated_contracts_and_preallocates_extcall_fields()
                 id: 0,
                 stmts: vec![MirStmt::ExternalCall {
                     target: "ping".into(),
-                    args: vec![MirValue::Field { base: "cfg".into(), field: "target_val".into() }],
-                }],
+                    args: vec![MirValue::Field { base: "cfg".into(), field: "target_val".into() }], ret_dst: None, eth_value: None }],
                 terminator: MirTerminator::Return(None),
             }],
         }],
@@ -2227,8 +2222,7 @@ fn validate_evm_mir_rejects_unsupported_dynamic_external_call_args() {
         }
         stmts.push(MirStmt::ExternalCall {
             target: "ping".into(),
-            args: vec![MirValue::Local("callee".into()), arg],
-        });
+            args: vec![MirValue::Local("callee".into()), arg], ret_dst: None, eth_value: None });
         let f = MirFunction {
             name: if in_init { "init".into() } else { "run".into() },
             is_action: !in_init,
@@ -2288,4 +2282,134 @@ fn validate_evm_mir_rejects_unsupported_dynamic_external_call_args() {
         None,
     ))
     .expect("action param dynamic String ExternalCall must be allowed");
+}
+
+#[test]
+fn external_call_return_binding_and_eth_value_forwarding_yul_and_asm() {
+    let mut singletons = std::collections::BTreeSet::new();
+    singletons.insert("State".to_string());
+    let valid_mir = MirModule {
+        name: "Caller".into(),
+        version: 1,
+        events: vec![],
+        errors: vec![],
+        record_seeds: std::collections::BTreeMap::new(),
+        singleton_records: singletons,
+        init: None,
+        functions: vec![MirFunction {
+            name: "forward_and_read".into(),
+            is_action: true,
+            is_payable: true,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Bool(true)),
+            params: vec![
+                ("st".into(), MirType::Record("State".into()), true),
+                ("vault".into(), MirType::Address, false),
+                ("token".into(), MirType::Address, false),
+                ("user".into(), MirType::Address, false),
+            ],
+            ret_ty: MirType::Unit,
+            blocks: vec![MirBlock {
+                id: 0,
+                stmts: vec![
+                    MirStmt::ExternalCall {
+                        target: "vault::deposit".into(),
+                        args: vec![MirValue::Local("user".into())],
+                        ret_dst: Some("dep_ret".into()),
+                        eth_value: Some(MirValue::Local("msg_value".into())),
+                    },
+                    MirStmt::ExternalCall {
+                        target: "token::balanceOf".into(),
+                        args: vec![MirValue::Local("user".into())],
+                        ret_dst: Some("bal".into()),
+                        eth_value: None,
+                    },
+                    MirStmt::Assign {
+                        target: MirValue::Field {
+                            base: "st".into(),
+                            field: "last_bal".into(),
+                        },
+                        value: MirValue::Local("bal".into()),
+                    },
+                ],
+                terminator: MirTerminator::Return(None),
+            }],
+        }],
+    };
+    zork_backend_evm::validate_evm_mir(&valid_mir).expect("valid action must pass validation");
+
+    // View forwarding ETH value must be rejected by validate_evm_mir
+    let mut bad_view_mir = valid_mir.clone();
+    bad_view_mir.functions.push(MirFunction {
+        name: "peek_bad".into(),
+        is_action: false,
+        is_payable: false,
+        automated: false,
+        automated_interval: None,
+        automated_when: None,
+        auth_check: None,
+        params: vec![("vault".into(), MirType::Address, false)],
+        ret_ty: MirType::Uint(256),
+        blocks: vec![MirBlock {
+            id: 0,
+            stmts: vec![MirStmt::ExternalCall {
+                target: "vault::deposit".into(),
+                args: vec![],
+                ret_dst: None,
+                eth_value: Some(MirValue::Int("1".into())),
+            }],
+            terminator: MirTerminator::Return(Some(MirValue::Int("0".into()))),
+        }],
+    });
+    let view_err = zork_backend_evm::validate_evm_mir(&bad_view_mir)
+        .expect_err("view ExternalCall with ETH value must be rejected");
+    assert!(
+        view_err.contains("cannot forward ETH value"),
+        "unexpected error: {view_err}"
+    );
+
+    let yul = zork_backend_evm::emit_yul_from_mir(&valid_mir);
+    let val_pos = yul
+        .find("let _val := callvalue()")
+        .expect("Yul must evaluate msg_value for ETH forwarding");
+    let zero_pos = yul[val_pos..]
+        .find("mstore(0, 0)")
+        .map(|off| val_pos + off)
+        .expect("Yul must zero return buffer AFTER evaluating _val");
+    let call_pos = yul[zero_pos..]
+        .find("call(gas(), _to, _val,")
+        .map(|off| zero_pos + off)
+        .expect("Yul must pass _val to call() AFTER zeroing return buffer");
+    assert!(
+        val_pos < zero_pos && zero_pos < call_pos,
+        "expected ordering let _val < mstore(0,0) < call(...):\n{yul}"
+    );
+    assert!(
+        yul.contains(", 0, 32)"),
+        "Yul must request 32-byte return data:\n{yul}"
+    );
+    assert!(
+        yul.contains("let arg_dep_ret := 0"),
+        "Yul must declare arg_dep_ret in enclosing scope before external call block:\n{yul}"
+    );
+    assert!(
+        yul.contains("let arg_bal := 0"),
+        "Yul must declare arg_bal in enclosing scope before external call block:\n{yul}"
+    );
+    let decl_bal_pos = yul.find("let arg_bal := 0").unwrap();
+    let assign_bal_pos = yul.find("arg_bal := mload(0)").unwrap();
+    assert!(
+        decl_bal_pos < assign_bal_pos,
+        "let arg_bal := 0 must precede arg_bal := mload(0):\n{yul}"
+    );
+    assert!(
+        yul.contains("arg_bal := mload(0)"),
+        "Yul must bind returned word to arg_bal:\n{yul}"
+    );
+
+    // Native ASM must also emit cleanly without panic
+    let bytecode = zork_backend_evm::asm::assemble_mir_to_evm(&valid_mir);
+    assert!(!bytecode.is_empty(), "native ASM bytecode must be non-empty");
 }

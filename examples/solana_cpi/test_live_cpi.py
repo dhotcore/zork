@@ -429,24 +429,24 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                 failed += 1
                 print(f"  [FAIL] {mode}: {name} -- {detail}")
 
-        # 1. Init VotingToken (disc 4, 1 arg: s_id=0)
+        # 1. Init VotingToken (disc 4; record param passed as account[0], 0 bytes in ix_data)
         ok, err, _, logs = send_tx(
             payer,
-            [(vt_id, [(pubkey_bytes(vt_state), False, True), (pubkey_bytes(payer), True, False)], bytes([4]) + u128_le(0))],
+            [(vt_id, [(pubkey_bytes(vt_state), False, True), (pubkey_bytes(payer), True, False)], bytes([4]))],
         )
         check("VotingToken.init", ok, f"err={err} logs={logs}")
 
         # 2. CpiDao.init with WRONG (non-PDA) account -> MUST reject Custom(19)
         ok, err, _, logs = send_tx(
             payer,
-            [(dao_id, [(pubkey_bytes(bad_dao_state), False, True), (pubkey_bytes(payer), True, False)], bytes([4]) + u128_le(0))],
+            [(dao_id, [(pubkey_bytes(bad_dao_state), False, True), (pubkey_bytes(payer), True, False)], bytes([4]))],
         )
         check("CpiDao.init rejects non-PDA (Custom(19))", (not ok) and is_custom_err(err, 19), f"ok={ok} err={err} logs={logs}")
 
         # 3. CpiDao.init with REAL PDA account -> MUST succeed
         ok, err, _, logs = send_tx(
             payer,
-            [(dao_id, [(dao_pda, False, True), (pubkey_bytes(payer), True, False)], bytes([4]) + u128_le(0))],
+            [(dao_id, [(dao_pda, False, True), (pubkey_bytes(payer), True, False)], bytes([4]))],
         )
         check("CpiDao.init accepts valid PDA", ok, f"err={err} logs={logs}")
 
@@ -461,7 +461,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (pubkey_bytes(spoof_state), False, True),
                     (pubkey_bytes(payer), True, False),
                 ],
-                bytes([2]) + u128_le(0),
+                bytes([2]),
             )],
         )
         check("CpiDao.check_token_owner rejects spoofed owner (Custom(8))", (not ok) and is_custom_err(err, 8), f"ok={ok} err={err} logs={logs}")
@@ -480,7 +480,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (pubkey_bytes(vt_state), False, True),
                     (pubkey_bytes(payer), True, False),
                 ],
-                bytes([0]) + u128_le(0) + alice + u128_le(500),
+                bytes([0]) + alice + u128_le(500),
             )],
         )
         check("CpiDao.distribute_votes -> VotingToken.mint_to CPI", ok, f"err={err} logs={logs}")
@@ -488,21 +488,21 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
         # 6. Verify CpiDao.distributed == 500
         ok, err, ret, logs = send_tx(
             payer,
-            [(dao_id, [(dao_pda, False, False)], bytes([3]) + u128_le(0))],
+            [(dao_id, [(dao_pda, False, False)], bytes([3]))],
         )
         check("CpiDao.distributed == 500", ok and decode_ret_u128(ret) == 500, f"ok={ok} err={err} ret={ret}")
 
         # 7. Verify VotingToken.supply == 500 (persisted cross-program!)
         ok, err, ret, logs = send_tx(
             payer,
-            [(vt_id, [(pubkey_bytes(vt_state), False, False)], bytes([3]) + u128_le(0))],
+            [(vt_id, [(pubkey_bytes(vt_state), False, False)], bytes([3]))],
         )
         check("VotingToken.supply == 500 (cross-program state)", ok and decode_ret_u128(ret) == 500, f"ok={ok} err={err} ret={ret}")
 
         # 8. Verify VotingToken.balance_of(alice) == 500
         ok, err, ret, logs = send_tx(
             payer,
-            [(vt_id, [(pubkey_bytes(vt_state), False, False)], bytes([2]) + u128_le(0) + alice)],
+            [(vt_id, [(pubkey_bytes(vt_state), False, False)], bytes([2]) + alice)],
         )
         check("VotingToken.balance_of(alice) == 500", ok and decode_ret_u128(ret) == 500, f"ok={ok} err={err} ret={ret}")
 
@@ -517,7 +517,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (pubkey_bytes(vt_state), False, True),
                     (pubkey_bytes(payer), True, False),
                 ],
-                bytes([1]) + u128_le(0) + alice + bob + u128_le(200),
+                bytes([1]) + alice + bob + u128_le(200),
             )],
         )
         check("CpiDao.transfer_via_cpi -> VotingToken.transfer_votes CPI", ok, f"err={err} logs={logs}")
@@ -525,11 +525,11 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
         # 10. Verify VotingToken.balance_of(alice) == 300 & bob == 200
         ok_a, err_a, ret_a, _ = send_tx(
             payer,
-            [(vt_id, [(pubkey_bytes(vt_state), False, False)], bytes([2]) + u128_le(0) + alice)],
+            [(vt_id, [(pubkey_bytes(vt_state), False, False)], bytes([2]) + alice)],
         )
         ok_b, err_b, ret_b, _ = send_tx(
             payer,
-            [(vt_id, [(pubkey_bytes(vt_state), False, False)], bytes([2]) + u128_le(0) + bob)],
+            [(vt_id, [(pubkey_bytes(vt_state), False, False)], bytes([2]) + bob)],
         )
         check("VotingToken.balance_of(alice) == 300", ok_a and decode_ret_u128(ret_a) == 300, f"ok={ok_a} err={err_a} ret={ret_a}")
         check("VotingToken.balance_of(bob) == 200", ok_b and decode_ret_u128(ret_b) == 200, f"ok={ok_b} err={err_b} ret={ret_b}")
@@ -540,7 +540,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
             [(
                 dao_id,
                 [(dao_pda, False, True), (pubkey_bytes(payer), True, False)],
-                bytes([0]) + u128_le(0) + alice + u128_le(10),
+                bytes([0]) + alice + u128_le(10),
             )],
         )
         check("CpiDao.distribute_votes rejects missing callee (Custom(1))", (not ok) and is_custom_err(err, 1), f"ok={ok} err={err} logs={logs}")
@@ -549,7 +549,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
         # init (disc 6: 0=create_mint_acct, 1=init_spl_mint, 2=mint_spl, 3=transfer_spl, 4=burn_spl, 5=total_minted, 6=init)
         ok, err, _, logs = send_tx(
             payer,
-            [(spl_id, [(bridge_pda, False, True), (pubkey_bytes(payer), True, False)], bytes([6]) + u128_le(0))],
+            [(spl_id, [(bridge_pda, False, True), (pubkey_bytes(payer), True, False)], bytes([6]))],
         )
         check("SplBridge.init", ok, f"err={err} logs={logs}")
 
@@ -567,7 +567,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (SPL_TOKEN_PROGRAM_ID, False, False),
                     (SYSTEM_PROGRAM_ID, False, False),
                 ],
-                bytes([0]) + u128_le(0) + u128_le(mint_rent),
+                bytes([0]) + u128_le(mint_rent),
             )],
             extra_signers=[mint_sk],
         )
@@ -586,7 +586,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (SPL_TOKEN_PROGRAM_ID, False, False),
                     (pubkey_bytes(payer), True, False),
                 ],
-                bytes([1]) + u128_le(0) + u128_le(6),
+                bytes([1]) + u128_le(6),
             )],
         )
         check("SplToken::initialize_mint CPI (PDA mint authority)", ok, f"err={err} logs={logs}")
@@ -610,7 +610,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (SPL_TOKEN_PROGRAM_ID, False, False),
                     (pubkey_bytes(payer), True, False),
                 ],
-                bytes([2]) + u128_le(0) + u128_le(1000),
+                bytes([2]) + u128_le(1000),
             )],
         )
         check("SplToken::mint_to CPI (PDA-signed sol_invoke_signed_c)", ok, f"err={err} logs={logs}")
@@ -631,7 +631,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (pubkey_bytes(payer), True, False),
                     (SPL_TOKEN_PROGRAM_ID, False, False),
                 ],
-                bytes([3]) + u128_le(0) + u128_le(400),
+                bytes([3]) + u128_le(400),
             )],
         )
         check("SplToken::transfer CPI (400 tok_a -> tok_b)", ok, f"err={err} logs={logs}")
@@ -648,7 +648,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (pubkey_bytes(payer), True, False),
                     (SPL_TOKEN_PROGRAM_ID, False, False),
                 ],
-                bytes([4]) + u128_le(0) + u128_le(150),
+                bytes([4]) + u128_le(150),
             )],
         )
         check("SplToken::burn CPI (150 from tok_b)", ok, f"err={err} logs={logs}")
@@ -671,7 +671,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (pubkey_bytes(payer), True, False),
                     (SPL_TOKEN_PROGRAM_ID, False, False),
                 ] + extra_accts,
-                bytes([3]) + u128_le(0) + u128_le(1),
+                bytes([3]) + u128_le(1),
             )],
         )
         check(
@@ -692,7 +692,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (pubkey_bytes(payer), True, False),
                     (SPL_TOKEN_PROGRAM_ID, False, False),
                 ],
-                bytes([3]) + u128_le(0) + u128_le(1),
+                bytes([3]) + u128_le(1),
             )],
         )
         check(
@@ -714,7 +714,7 @@ def run_suite_for_mode(mode: str, vt_so: str, dao_so: str, spl_so: str, vt_kp: s
                     (pubkey_bytes(payer), True, False),
                     (SPL_TOKEN_PROGRAM_ID, False, False),
                 ],
-                bytes([3]) + u128_le(0) + u128_le(1),
+                bytes([3]) + u128_le(1),
             )],
         )
         check(

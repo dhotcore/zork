@@ -468,6 +468,17 @@ fn emit_yul_stmt(
                 {
                     out.push_str(&format!("{indent}if shr({bits}, arg_{dst}) {{ revert(0, 0) }}\n"));
                 }
+                MirType::Uint(bits) | MirType::Amount { bits, .. }
+                    if matches!(op, MirBinOp::Shl)
+                        && *bits < 256
+                        && env
+                            .type_info
+                            .unsigned_mask_bits(func_name, lhs, env.rec_params)
+                            .is_none() =>
+                {
+                    let mask = format!("0x{}", "ff".repeat((*bits / 8) as usize));
+                    out.push_str(&format!("{indent}arg_{dst} := and(arg_{dst}, {mask})\n"));
+                }
                 MirType::Int(bits)
                     if matches!(
                         op,
@@ -1757,7 +1768,15 @@ fn emit_binop_yul(
         MirBinOp::BitOr => format!("or({a}, {b})"),
         MirBinOp::BitXor => format!("xor({a}, {b})"),
         // EVM Yul shl/shr take (shift, value), opposite of infix `lhs << rhs`.
-        MirBinOp::Shl => format!("shl({b}, {a})"),
+        // Mask <256-bit unsigned values to match declared bit-width and Solana parity.
+        MirBinOp::Shl => {
+            if let Some(bits) = env.type_info.unsigned_mask_bits(env.func_name, lhs, env.rec_params) {
+                let mask = format!("0x{}", "ff".repeat((bits / 8) as usize));
+                format!("and(shl({b}, {a}), {mask})")
+            } else {
+                format!("shl({b}, {a})")
+            }
+        }
         MirBinOp::Shr => format!("shr({b}, {a})"),
     }
 }
@@ -1773,7 +1792,19 @@ fn emit_val(val: &MirValue, env: &YulEnv<'_>, layout: &mut StorageLayout, in_ini
         }
         MirValue::MapLiteral(_) | MirValue::ArrayLiteral(_) => "0".into(),
         MirValue::Not(inner) => format!("iszero({})", emit_val(inner, env, layout, in_init)),
-        MirValue::BitNot(inner) => format!("not({})", emit_val(inner, env, layout, in_init)),
+        MirValue::BitNot { inner, ty } => {
+            let e = emit_val(inner, env, layout, in_init);
+            let mask_bits = ty
+                .as_ref()
+                .and_then(ModuleTypeInfo::unsigned_mask_bits_for_type)
+                .or_else(|| env.type_info.unsigned_mask_bits(env.func_name, inner, env.rec_params));
+            if let Some(bits) = mask_bits {
+                let mask = format!("0x{}", "ff".repeat((bits / 8) as usize));
+                format!("and(not({e}), {mask})")
+            } else {
+                format!("not({e})")
+            }
+        }
         MirValue::Binary { op, lhs, rhs } => {
             let signed = env.type_info.is_signed_val(env.func_name, lhs, env.rec_params)
                 || env.type_info.is_signed_val(env.func_name, rhs, env.rec_params);
@@ -1827,7 +1858,7 @@ pub(crate) fn when_references_non_singleton_param(
             when_references_non_singleton_param(base, rec_params, singleton_params)
                 || when_references_non_singleton_param(index, rec_params, singleton_params)
         }
-        MirValue::Not(inner) | MirValue::BitNot(inner) => {
+        MirValue::Not(inner) | MirValue::BitNot { inner, .. } => {
             when_references_non_singleton_param(inner, rec_params, singleton_params)
         }
         MirValue::Binary { lhs, rhs, .. } => {

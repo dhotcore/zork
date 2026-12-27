@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/crates/v/zorkc?style=flat-square&color=00D4AA&label=crates.io" alt="crates.io" />
-  <img src="https://img.shields.io/badge/tests-164%2B%20passing-22C55E?style=flat-square" alt="Tests" />
+  <img src="https://img.shields.io/badge/tests-226%2B%20passing-22C55E?style=flat-square" alt="Tests" />
   <img src="https://img.shields.io/badge/warnings-0%20%7C%20clippy%20clean-22C55E?style=flat-square" alt="Warnings" />
   <img src="https://img.shields.io/badge/Z3%20SMT-10%2F10%20VERIFIED-6366F1?style=flat-square" alt="Z3" />
   <img src="https://img.shields.io/badge/EVM-Shanghai%20%7C%20Cancun%20%7C%20Osaka-F59E0B?style=flat-square" alt="EVM" />
@@ -46,15 +46,18 @@ zorkc init my-contract     # Scaffold a new project with std/ + CI
 
 Zork reads like a real contract — no inheritance mazes, no `#[derive(Accounts)]` boilerplate, and no silent missing auth checks — while enforcing **Move-like linear resource safety**, **compile-time Checks-Effects-Interactions (CEI)**, **checked arithmetic with decimal units**, **mandatory authorization**, and **Z3 SMT invariant proofs**.
 
-## Highlights (v0.4.6)
+## Highlights (v0.4.9)
 
-- **Full Anchor/Borsh `String`/`Bytes` & 32-Byte `Pubkey` Parity on Solana**: Length-prefixed 16-byte chunked KV storage (with trailing-chunk clearing on shrink/overwrite), Borsh `u32 LE + raw bytes` wire encoding/decoding (`Custom(9)` on truncation/overflow), `Map<_, String>` / `Map<_, Bytes>` inference (`Dict<K, V>` and `Map<K, V>` are exact aliases), Solana `Emit` logs, Anchor IDL `events`/`errors`/`isSigner`, and lossless 32-byte `Pubkey` args, fields, owner checks, and multi-signer verification (`MAX_ACCOUNTS = 16`).
+- **Single-IR `MirModule` Pipeline & Typed `MirMetadata`**: `ZirModule` / `mir_bridge.rs` are retired. All stages now flow cleanly through one typed Control-Flow `MirModule` (`AST → zork-checker → MirModule → { zork-verify, zork-backend-evm, zork-backend-solana }`) with typed `MirExpr` metadata clauses (`invariants`, `action_ensures`, `consts`, `roles`, `field.default`).
+- **Bitwise Ops, `match`, `Enum::Variant` & Array Literals**: First-class bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`), `match` statements (with `E0215` unknown-variant checks), unit `Enum::Variant` syntax without `()`, and array literals (`[...]`).
+- **End-to-End Structured Custom Errors & P0 Safety Hardening**: Genuine `keccak256` 4-byte selector + ABI-encoded args on EVM (both native asm and Yul) and matching `100 + idx` codes + logs on Solana; lazy `else` evaluation on `requires ... else Err(expr)`; strict `E0223`–`E0226` checks (no silent fallback lowering, interprocedural helper recursion/depth guard `MAX_HELPER_INLINE_DEPTH = 8`, `old(...)` restricted to `ensures`, no `value` on local helper calls); immutable `let` and `for` loop vars (`E0205`); and `validate_implements` conformance checks.
+- **Full Anchor/Borsh `String`/`Bytes` & 32-Byte `Pubkey` Parity on Solana**: Modularized Solana backend (`lib.rs`, `idl.rs`, `type_info.rs`, `ir_ll.rs`, `rust_sbf.rs`), Anchor-idiomatic account wire ABI (0-byte `ix_data` for entity/singleton record params matching IDL `"args": []`), length-prefixed 16-byte chunked KV storage, Borsh `u32 LE + raw bytes` wire encoding/decoding (`Custom(9)` on truncation/overflow), `Map<_, String>` / `Map<_, Bytes>` inference (`Dict<K, V>` and `Map<K, V>` are exact aliases), Solana `Emit` logs (including UTF-8), Anchor IDL `events`/`errors`/`isSigner`, and lossless 32-byte `Pubkey` args, fields, owner checks, and multi-signer verification (`MAX_ACCOUNTS = 16`).
 - **Native Solana CPI, PDAs & SPL Token**: Real `sol_invoke_signed_c` cross-program calls (`CpiDao → VotingToken`), typed Anchor-style PDA `seed [...]` validation (including `u8`–`u256`/`i8`–`i256` 32-byte LE literal seeds, `Custom(19)`), System Program & PDA-signed SPL Token CPI helpers with pre-CPI owner/writable guards — live-verified on **Agave `4.4.2`** in **both** `.ll` SBPF v3 and `.rs` SBF. See [examples/solana_cpi/README.md](examples/solana_cpi/README.md).
-- **Solidity-Style EVM Singletons, `payable`, `ExternalCall`, Custom Errors & Gas Opts**: Explicit `singleton entity` omits `bytes32` record IDs from EVM ABIs/selectors/calldata (see `std/erc20.zork` & `examples/token_suite/modules/erc20_standard.zork`; keyed `entity` records remain available and are used in `std/token.zork`, `examples/token.zork`, `prod_token.zork`, and `token_suite/token.zork`); explicit opt-in `payable action` + `msg_value` (non-payable default, rejected atomically on Solana under `--target all`); custom `error` ABI/IDL wiring; pre-emit `validate_evm_mir`; real `CALL`/`STATICCALL` `ExternalCall` with revert bubbling; Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)` with `checkData` forwarding; overflow-safe dynamic calldata bounds checks; and native assembler gas optimizations.
+- **Solidity-Style EVM Singletons, `payable`, `ExternalCall` & Gas Opts**: Explicit `singleton entity` omits `bytes32` record IDs from EVM ABIs/selectors/calldata (including `std/token.zork`, `std/erc20.zork`, `examples/token.zork`, `prod_token.zork`, `token_suite/token.zork`, and `erc20_standard.zork`); explicit opt-in `payable action` + `msg_value` (non-payable default, rejected atomically on Solana under `--target all`); pre-emit `validate_evm_mir`; real `CALL`/`STATICCALL` `ExternalCall` with return binding (`ret_dst`), ETH forwarding (`eth_value`), and revert bubbling; Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)` with `checkData` forwarding; overflow-safe dynamic calldata/codesize bounds checks; and native assembler gas optimizations.
 - **Typed Integer Suffixes & Range Validation (`E0221`)**: First-class `1u8`, `42u64`, `0xffu8`, `1_000u64`, `-5i32`, `u256`, `i256` literals parsed end-to-end across lexer, parser, checker (`E0221` out-of-range/negative-unsigned errors), Z3 verifier, EVM, and Solana.
 - **Zero-`solc` Direct EVM Bytecode Assembler**: Emits deployable `.bin` directly in pure Rust across **Shanghai** (`PUSH0`), **Cancun** (EIP-1153 `TLOAD`/`TSTORE`/`MCOPY`), and **Osaka** (EIP-7939 `CLZ`), alongside auditable strict **Yul** and Ethereum **Keccak-256 ABI JSON**.
-- **Sound Formal Verification (`zork-verify` + Z3)**: Inductive action-step proofs, SSA `init` modeling, entity defaults, sound pre-state nested `Dict`/`Array` domain bounds, and `INIT_CHECK` satisfiability guards.
-- **Showcase dApp & Developer Tooling**: Live [**ZorkLend** dApp](https://dhotcore.github.io/zork-starter-lending/) (GitHub Pages, Anvil + MetaMask + Solana IDL inspector), `zorkc init <name>` project scaffolder, `zork-lsp`, VS Code extension (`editors/vscode-zork/`), `zork-fmt`, and **Zork Studio** Web IDE ([ide.zephyria.site](https://ide.zephyria.site)).
+- **Sound Formal Verification (`zork-verify` + Z3)**: Inductive action-step proofs directly from typed `MirModule`/`MirMetadata`, SSA `init` modeling, entity defaults, sound pre-state nested `Dict`/`Array` domain bounds, and `INIT_CHECK` satisfiability guards.
+- **Showcase dApp & Developer Tooling**: Live [**ZorkLend** dApp](https://dhotcore.github.io/zork-starter-lending/) (GitHub Pages, Anvil + MetaMask + Solana IDL inspector), `zorkc init <name>` project scaffolder, `zork-lsp` (with `W0201`/`W0202`, `W0301`/`W0302`, and `E0210` warnings), VS Code extension (`editors/vscode-zork/`), `zork-fmt` (AST round-trip validated), and **Zork Studio** Web IDE ([ide.zephyria.site](https://ide.zephyria.site)).
 
 ---
 
@@ -103,17 +106,22 @@ Every suite below passes **Z3 formal verification**, **all 4 EVM variants** on l
 | `E0202` | Compile-time Checks-Effects-Interactions (CEI) / reentrancy prevention |
 | `E0203` | Linear resource safety — rejects double `destroy` |
 | `E0204` | Domain unit safety — rejects mixing `Amount<u128, decimals: 6>` and `18` |
-| `E0205` | Mutability safety — rejects mutating a non-`mut` parameter |
-| `E0206` | `view` purity — rejects state writes, transfers, or external calls in `view` |
+| `E0205` | Mutability safety — rejects mutating non-`mut` params, immutable `let`/`for` vars, or invalid assignment targets |
+| `E0206` | `view` purity — rejects state writes, transfers, or impure helper/external calls in `view` |
 | `E0207` | Rejects division or modulo by zero literal |
 | `E0208` | Rejects self-transfer / double-spend hazard (`transfer amt from v to v`) |
-| `E0209` | Rejects `mint` / `burn` / `destroy` under `by anyone` |
-| `E0210` | Opt-in warning (`--warn-zero-transfer`) for unguarded zero-amount transfers |
+| `E0209` | Rejects `mint` / `burn` / `destroy` under `by anyone` (including via helpers) |
+| `E0210` | Opt-in warning (`--warn-zero-transfer`, LSP severity `2`) for unguarded zero-amount transfers |
 | `E0220` | Rejects duplicate parameters of the same `singleton entity` in one function |
 | `E0221` | Rejects out-of-range or negative-unsigned typed integer literals (`300u8`, `-1u8`, `128i8`) |
 | `E0222` | Rejects bare decimal literals (use scaled integers with `Amount<T, decimals: N>`) |
+| `E0223` | Rejects `old(...)` outside `ensures` clauses |
+| `E0224` | Rejects unsupported expressions in clauses/lowering (no silent fallback) |
+| `E0225` | Rejects attaching `value` to a local helper call |
+| `E0226` | Rejects recursive helper cycles and inline depth exceeding `8` |
 | `E0309` | Limits events to at most 3 `indexed` parameters |
-| `W0201` / `W0202` | Metadata-only warnings for `upgradeable by` (`W0201`) and `@attr(...)` decorators (`W0202`) |
+| `W0201`–`W0203` | Warnings for metadata-only `upgradeable by` (`W0201`), `@attr(...)` (`W0202`), and non-singleton `checkUpkeep` `when` (`W0203`) |
+| `W0301` / `W0302` | LSP backend validation warnings from `validate_evm_mir` (`W0301`) and `validate_solana_mir` (`W0302`) |
 
 ---
 

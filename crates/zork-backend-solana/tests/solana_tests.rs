@@ -3798,7 +3798,10 @@ fn solana_emits_bitwise_ops_in_rust_and_ll() {
                         value: MirValue::Binary {
                             op: MirBinOp::BitXor,
                             lhs: Box::new(MirValue::Local("t2".into())),
-                            rhs: Box::new(MirValue::BitNot(Box::new(MirValue::Local("a".into())))),
+                            rhs: Box::new(MirValue::BitNot {
+                                inner: Box::new(MirValue::Local("a".into())),
+                                ty: Some(MirType::Uint(128)),
+                            }),
                         },
                     },
                     MirStmt::Assign {

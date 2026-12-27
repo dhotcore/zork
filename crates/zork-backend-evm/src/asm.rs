@@ -722,9 +722,15 @@ fn emit_binop_ops(
         MirBinOp::BitOr => ops.push(Op::Or),
         MirBinOp::BitXor => ops.push(Op::Xor),
         // Stack top is [..., rhs, lhs]; EVM SHL/SHR pop (shift, value), so swap first.
+        // Mask <256-bit unsigned values to match declared bit-width and Solana parity.
         MirBinOp::Shl => {
             ops.push(Op::Swap1);
             ops.push(Op::Shl);
+            if let Some(bits) = env.type_info.unsigned_mask_bits(env.func_name, lhs, env.rec_params) {
+                let mask_bytes = vec![0xffu8; (bits / 8) as usize];
+                ops.push(push_bytes_trimmed(&mask_bytes));
+                ops.push(Op::And);
+            }
         }
         MirBinOp::Shr => {
             ops.push(Op::Swap1);
@@ -787,9 +793,18 @@ fn emit_val_ops(
             emit_val_ops(inner, env, layout, ops);
             ops.push(Op::IsZero);
         }
-        MirValue::BitNot(inner) => {
+        MirValue::BitNot { inner, ty } => {
             emit_val_ops(inner, env, layout, ops);
             ops.push(Op::Not);
+            let mask_bits = ty
+                .as_ref()
+                .and_then(ModuleTypeInfo::unsigned_mask_bits_for_type)
+                .or_else(|| env.type_info.unsigned_mask_bits(env.func_name, inner, env.rec_params));
+            if let Some(bits) = mask_bits {
+                let mask_bytes = vec![0xffu8; (bits / 8) as usize];
+                ops.push(push_bytes_trimmed(&mask_bytes));
+                ops.push(Op::And);
+            }
         }
         MirValue::Binary { op, lhs, rhs } => {
             let signed = env.type_info.is_signed_val(env.func_name, lhs, env.rec_params)
@@ -917,7 +932,7 @@ fn count_local_uses_in_val(val: &MirValue, counts: &mut HashMap<String, usize>) 
             count_local_uses_in_val(base, counts);
             count_local_uses_in_val(index, counts);
         }
-        MirValue::Not(inner) | MirValue::BitNot(inner) => count_local_uses_in_val(inner, counts),
+        MirValue::Not(inner) | MirValue::BitNot { inner, .. } => count_local_uses_in_val(inner, counts),
         MirValue::ArrayLiteral(elems) => {
             for e in elems {
                 count_local_uses_in_val(e, counts);
@@ -1223,6 +1238,20 @@ fn emit_fn_blocks(
                         matches!(ty, MirType::Int(_))
                     };
                     emit_binop_ops(*op, lhs, rhs, signed, env, layout, ops);
+                    if matches!(op, MirBinOp::Shl)
+                        && env
+                            .type_info
+                            .unsigned_mask_bits(env.func_name, lhs, env.rec_params)
+                            .is_none()
+                    {
+                        if let MirType::Uint(bits) | MirType::Amount { bits, .. } = ty {
+                            if *bits > 0 && *bits < 256 {
+                                let mask_bytes = vec![0xffu8; (*bits / 8) as usize];
+                                ops.push(push_bytes_trimmed(&mask_bytes));
+                                ops.push(Op::And);
+                            }
+                        }
+                    }
                     ops.push(Op::IsZero);
                     ops.push(Op::PushLabel(rev));
                     ops.push(Op::JumpI);
@@ -1876,6 +1905,19 @@ fn emit_fn_blocks(
                             ops.push(Op::Shr);
                             ops.push(Op::PushLabel(rev));
                             ops.push(Op::JumpI);
+                        }
+                        MirType::Uint(bits) | MirType::Amount { bits, .. }
+                            if matches!(op, MirBinOp::Shl)
+                                && *bits > 0
+                                && *bits < 256
+                                && env
+                                    .type_info
+                                    .unsigned_mask_bits(env.func_name, lhs, env.rec_params)
+                                    .is_none() =>
+                        {
+                            let mask_bytes = vec![0xffu8; (*bits / 8) as usize];
+                            ops.push(push_bytes_trimmed(&mask_bytes));
+                            ops.push(Op::And);
                         }
                         MirType::Int(bits)
                             if matches!(

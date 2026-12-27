@@ -1,0 +1,178 @@
+contract BitwiseAndMatch
+  version 1
+
+  enum Mode
+    Off
+    On
+    Paused
+
+  singleton entity State
+    last_val: u128 = 0
+    mode_code: u128 = 0
+    flag: Bool = false
+
+  event Computed(op: String, result: u128)
+  event ModeMatched(code: u128)
+
+  init(s: mut State)
+    does
+      s.last_val = 0
+      s.mode_code = 0
+      s.flag = false
+
+  action bit_and(s: mut State, a: u128, b: u128) -> u128
+    by anyone
+    does
+      let r = a & b
+      s.last_val = r
+      return r
+    emits Computed("and", r)
+
+  action bit_or(s: mut State, a: u128, b: u128) -> u128
+    by anyone
+    does
+      let r = a | b
+      s.last_val = r
+      return r
+    emits Computed("or", r)
+
+  action bit_xor(s: mut State, a: u128, b: u128) -> u128
+    by anyone
+    does
+      let r = a ^ b
+      s.last_val = r
+      return r
+    emits Computed("xor", r)
+
+  action bit_not(s: mut State, a: u128) -> u128
+    by anyone
+    does
+      let r = ~a
+      s.last_val = r
+      return r
+    emits Computed("not", r)
+
+  action bit_not_zero_assign(s: mut State) -> u128
+    by anyone
+    does
+      s.last_val = ~0
+      return s.last_val
+
+  action bit_not_zero_return(s: mut State) -> u128
+    by anyone
+    does
+      return ~0
+
+  action bit_shl_lit(s: mut State, shift: u128) -> u128
+    by anyone
+    does
+      let r = 1 << shift
+      s.last_val = r
+      return r
+
+  action bit_shl(s: mut State, a: u128, shift: u128) -> u128
+    by anyone
+    does
+      let r = a << shift
+      s.last_val = r
+      return r
+    emits Computed("shl", r)
+
+  action bit_shr(s: mut State, a: u128, shift: u128) -> u128
+    by anyone
+    does
+      let r = a >> shift
+      s.last_val = r
+      return r
+    emits Computed("shr", r)
+
+  action bit_precedence(s: mut State, a: u128, b: u128, c: u128) -> u128
+    by anyone
+    does
+      let r = a | b ^ c & (a + 1)
+      s.last_val = r
+      return r
+    emits Computed("prec", r)
+
+  action match_enum(s: mut State, m: Mode) -> u128
+    by anyone
+    does
+      match m
+        Mode::Off ->
+          s.mode_code = 10
+          return 10
+        Mode::On ->
+          s.mode_code = 20
+          return 20
+        Mode::Paused ->
+          s.mode_code = 30
+          return 30
+        _ ->
+          s.mode_code = 99
+          return 99
+    emits ModeMatched(s.mode_code)
+
+  action match_int(s: mut State, code: u128) -> u128
+    by anyone
+    does
+      match code
+        0 ->
+          s.last_val = 100
+          return 100
+        1 ->
+          s.last_val = 200
+          return 200
+        42 ->
+          s.last_val = 420
+          return 420
+        _ ->
+          s.last_val = 999
+          return 999
+
+  action match_bool(s: mut State, b: Bool) -> u128
+    by anyone
+    does
+      match b
+        true ->
+          s.flag = true
+          s.last_val = 1
+          return 1
+        false ->
+          s.flag = false
+          s.last_val = 0
+          return 0
+
+  action match_fallthrough(s: mut State, code: u128) -> u128
+    by anyone
+    does
+      let mut out = 7
+      match code
+        1 ->
+          out = 11
+        2 ->
+          out = 22
+        _ ->
+          out = 33
+      s.last_val = out
+      return out
+
+  action match_no_wildcard(s: mut State, code: u128) -> u128
+    by anyone
+    does
+      let mut out = 5
+      match code
+        1 ->
+          out = 111
+        2 ->
+          out = 222
+      s.last_val = out
+      return out
+
+  view get_last(s: State) -> u128
+    return s.last_val
+
+  view get_mode_code(s: State) -> u128
+    return s.mode_code
+
+  view get_flag(s: State) -> Bool
+    return s.flag

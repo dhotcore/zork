@@ -1086,7 +1086,7 @@ fn infer_value_mir_type(val: &MirValue, ctx: &LowerCtx<'_>, scope: &FnScope) -> 
                 None
             }
         }
-        MirValue::BitNot(inner) => infer_value_mir_type(inner, ctx, scope),
+        MirValue::BitNot { inner, ty } => ty.clone().or_else(|| infer_value_mir_type(inner, ctx, scope)),
         MirValue::ArrayLiteral(elements) => {
             let elem = elements
                 .first()
@@ -1344,9 +1344,11 @@ fn lower_pure_expr(
         Expr::Not(inner, _) => Ok(MirValue::Not(Box::new(lower_pure_expr(
             inner, ctx, scope, depth,
         )?))),
-        Expr::BitNot(inner, _) => Ok(MirValue::BitNot(Box::new(lower_pure_expr(
-            inner, ctx, scope, depth,
-        )?))),
+        Expr::BitNot(inner, _) => {
+            let v = lower_pure_expr(inner, ctx, scope, depth)?;
+            let ty = infer_value_mir_type(&v, ctx, scope);
+            Ok(MirValue::BitNot { inner: Box::new(v), ty })
+        }
         Expr::ArrayLiteral { elements, .. } => {
             let mut elems = Vec::with_capacity(elements.len());
             for e in elements {
@@ -1501,7 +1503,11 @@ fn lower_expr_cfg(
                 .collect(),
         ),
         Expr::BitNot(inner, _) => {
-            MirValue::BitNot(Box::new(lower_expr_cfg(inner, ctx, scope, cfg, depth, None, None)))
+            let v = lower_expr_cfg(inner, ctx, scope, cfg, depth, None, expected_ty);
+            let ty = expected_ty
+                .cloned()
+                .or_else(|| infer_value_mir_type(&v, ctx, scope));
+            MirValue::BitNot { inner: Box::new(v), ty }
         }
         Expr::Binary { op: BinOp::Sub, left, right, .. }
             if matches!(left.as_ref(), Expr::Int(v, _) if v == "0") =>

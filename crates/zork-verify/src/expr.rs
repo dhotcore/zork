@@ -686,7 +686,7 @@ pub fn from_mir_value(v: &zork_ir::mir::MirValue) -> ExprAst {
             op: UnaryOp::Not,
             expr: Box::new(from_mir_value(inner)),
         },
-        MirValue::BitNot(inner) => ExprAst::Unary {
+        MirValue::BitNot { inner, .. } => ExprAst::Unary {
             op: UnaryOp::BitNot,
             expr: Box::new(from_mir_value(inner)),
         },

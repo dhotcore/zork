@@ -149,7 +149,10 @@ pub enum MirValue {
     MapLiteral(Vec<(MirValue, MirValue)>),
     ArrayLiteral(Vec<MirValue>),
     Not(Box<MirValue>),
-    BitNot(Box<MirValue>),
+    BitNot {
+        inner: Box<MirValue>,
+        ty: Option<MirType>,
+    },
     Binary { op: MirBinOp, lhs: Box<MirValue>, rhs: Box<MirValue> },
     Bool(bool),
     Int(String),

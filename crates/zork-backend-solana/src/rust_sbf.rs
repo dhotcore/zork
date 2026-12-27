@@ -184,9 +184,18 @@ fn emit_rust_value_raw(
             let e = emit_rust_value_raw(inner, record_types, locals, ty_info);
             format!("(if ({e}) == 0 {{ 1u128 }} else {{ 0u128 }})")
         }
-        MirValue::BitNot(inner) => {
+        MirValue::BitNot { inner, ty } => {
             let e = emit_rust_value_raw(inner, record_types, locals, ty_info);
-            format!("(!({e}))")
+            if let Some(MirType::Uint(bits) | MirType::Amount { bits, .. }) = ty {
+                if *bits > 0 && *bits < 128 {
+                    let mask: u128 = (1u128 << *bits) - 1;
+                    format!("((!({e})) & {mask}u128)")
+                } else {
+                    format!("(!({e}))")
+                }
+            } else {
+                format!("(!({e}))")
+            }
         }
         MirValue::Binary { op, lhs, rhs } => {
             if let (Some(ti), MirBinOp::Eq | MirBinOp::NotEq) = (ty_info, op) {

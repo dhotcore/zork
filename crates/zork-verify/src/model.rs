@@ -354,7 +354,10 @@ fn subst_mir_value(v: &MirValue, env: &BTreeMap<String, MirValue>) -> MirValue {
             MirValue::ArrayLiteral(items.iter().map(|i| subst_mir_value(i, env)).collect())
         }
         MirValue::Not(inner) => MirValue::Not(Box::new(subst_mir_value(inner, env))),
-        MirValue::BitNot(inner) => MirValue::BitNot(Box::new(subst_mir_value(inner, env))),
+        MirValue::BitNot { inner, ty } => MirValue::BitNot {
+            inner: Box::new(subst_mir_value(inner, env)),
+            ty: ty.clone(),
+        },
         MirValue::Binary { op, lhs, rhs } => MirValue::Binary {
             op: *op,
             lhs: Box::new(subst_mir_value(lhs, env)),
@@ -383,7 +386,7 @@ fn mir_value_references_local(v: &MirValue, name: &str) -> bool {
             mir_value_references_local(k, name) || mir_value_references_local(val, name)
         }),
         MirValue::ArrayLiteral(items) => items.iter().any(|i| mir_value_references_local(i, name)),
-        MirValue::Not(inner) | MirValue::BitNot(inner) => mir_value_references_local(inner, name),
+        MirValue::Not(inner) | MirValue::BitNot { inner, .. } => mir_value_references_local(inner, name),
         MirValue::Binary { lhs, rhs, .. } => {
             mir_value_references_local(lhs, name) || mir_value_references_local(rhs, name)
         }
@@ -405,7 +408,7 @@ fn mir_value_references_field(v: &MirValue, field_name: &str) -> bool {
         MirValue::ArrayLiteral(items) => {
             items.iter().any(|i| mir_value_references_field(i, field_name))
         }
-        MirValue::Not(inner) | MirValue::BitNot(inner) => {
+        MirValue::Not(inner) | MirValue::BitNot { inner, .. } => {
             mir_value_references_field(inner, field_name)
         }
         MirValue::Binary { lhs, rhs, .. } => {
@@ -423,7 +426,7 @@ fn mir_value_has_storage_read(v: &MirValue) -> bool {
             .iter()
             .any(|(k, val)| mir_value_has_storage_read(k) || mir_value_has_storage_read(val)),
         MirValue::ArrayLiteral(items) => items.iter().any(mir_value_has_storage_read),
-        MirValue::Not(inner) | MirValue::BitNot(inner) => mir_value_has_storage_read(inner),
+        MirValue::Not(inner) | MirValue::BitNot { inner, .. } => mir_value_has_storage_read(inner),
         MirValue::Binary { lhs, rhs, .. } => {
             mir_value_has_storage_read(lhs) || mir_value_has_storage_read(rhs)
         }

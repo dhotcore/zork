@@ -578,11 +578,22 @@ impl LlvmLowerCtx {
                 out.push_str(&format!("  {dst} = zext i1 {cmp} to i128\n"));
                 dst
             }
-            MirValue::BitNot(inner) => {
+            MirValue::BitNot { inner, ty } => {
                 let v = self.lower_val(out, inner);
-                let dst = self.fresh("bnot");
-                out.push_str(&format!("  {dst} = xor i128 {v}, -1\n"));
-                dst
+                let raw = self.fresh("bnot");
+                out.push_str(&format!("  {raw} = xor i128 {v}, -1\n"));
+                if let Some(MirType::Uint(bits) | MirType::Amount { bits, .. }) = ty {
+                    if *bits > 0 && *bits < 128 {
+                        let mask: u128 = (1u128 << *bits) - 1;
+                        let masked = self.fresh("bnot_m");
+                        out.push_str(&format!("  {masked} = and i128 {raw}, {mask}\n"));
+                        masked
+                    } else {
+                        raw
+                    }
+                } else {
+                    raw
+                }
             }
             MirValue::Binary { op, lhs, rhs } => {
                 if matches!(op, MirBinOp::Eq | MirBinOp::NotEq) {
@@ -724,12 +735,14 @@ impl LlvmLowerCtx {
                     MirBinOp::BitOr => out.push_str(&format!("  {dst} = or i128 {l}, {r}\n")),
                     MirBinOp::BitXor => out.push_str(&format!("  {dst} = xor i128 {l}, {r}\n")),
                     MirBinOp::Shl | MirBinOp::Shr => {
-                        let oob = self.fresh("sh_oob");
-                        let raw_sh = self.fresh("sh_raw");
-                        let instr = if *op == MirBinOp::Shl { "shl" } else { "lshr" };
-                        out.push_str(&format!("  {oob} = icmp uge i128 {r}, 128\n"));
-                        out.push_str(&format!("  {raw_sh} = {instr} i128 {l}, {r}\n"));
-                        out.push_str(&format!("  {dst} = select i1 {oob}, i128 0, i128 {raw_sh}\n"));
+                        let helper = if *op == MirBinOp::Shl {
+                            "@zork_shl_i128"
+                        } else {
+                            "@zork_lshr_i128"
+                        };
+                        out.push_str(&format!(
+                            "  {dst} = call i128 {helper}(i128 {l}, i128 {r})\n"
+                        ));
                     }
                     MirBinOp::Eq | MirBinOp::NotEq | MirBinOp::Lt | MirBinOp::LtEq | MirBinOp::Gt | MirBinOp::GtEq => {
                         let pred = match op {
@@ -1107,12 +1120,14 @@ impl LlvmLowerCtx {
                     MirBinOp::BitOr => out.push_str(&format!("  {res} = or i128 {l}, {r}\n")),
                     MirBinOp::BitXor => out.push_str(&format!("  {res} = xor i128 {l}, {r}\n")),
                     MirBinOp::Shl | MirBinOp::Shr => {
-                        let oob = self.fresh("sh_oob");
-                        let raw_sh = self.fresh("sh_raw");
-                        let instr = if *op == MirBinOp::Shl { "shl" } else { "lshr" };
-                        out.push_str(&format!("  {oob} = icmp uge i128 {r}, 128\n"));
-                        out.push_str(&format!("  {raw_sh} = {instr} i128 {l}, {r}\n"));
-                        out.push_str(&format!("  {res} = select i1 {oob}, i128 0, i128 {raw_sh}\n"));
+                        let helper = if *op == MirBinOp::Shl {
+                            "@zork_shl_i128"
+                        } else {
+                            "@zork_lshr_i128"
+                        };
+                        out.push_str(&format!(
+                            "  {res} = call i128 {helper}(i128 {l}, i128 {r})\n"
+                        ));
                     }
                     MirBinOp::Eq | MirBinOp::NotEq | MirBinOp::Lt | MirBinOp::LtEq | MirBinOp::Gt | MirBinOp::GtEq => {
                         let mut handled_pk = false;
@@ -2424,6 +2439,91 @@ entry:
   %pair = call { i128, i128 } @zork_udivrem_i128(i128 %lhs, i128 %rhs)
   %r = extractvalue { i128, i128 } %pair, 1
   ret i128 %r
+}
+
+define internal i128 @zork_shl_i128(i128 %val, i128 %sh) nounwind {
+entry:
+  %oob = icmp uge i128 %sh, 128
+  br i1 %oob, label %ret_zero, label %in_range
+
+ret_zero:
+  ret i128 0
+
+in_range:
+  %s = trunc i128 %sh to i64
+  %is_zero = icmp eq i64 %s, 0
+  br i1 %is_zero, label %ret_val, label %shift
+
+ret_val:
+  ret i128 %val
+
+shift:
+  %lo = trunc i128 %val to i64
+  %hi128 = lshr i128 %val, 64
+  %hi = trunc i128 %hi128 to i64
+  %ge64 = icmp uge i64 %s, 64
+  br i1 %ge64, label %hi_only, label %both
+
+hi_only:
+  %s2 = sub i64 %s, 64
+  %h_only = shl i64 %lo, %s2
+  %h_only_128 = zext i64 %h_only to i128
+  %h_only_up = shl i128 %h_only_128, 64
+  ret i128 %h_only_up
+
+both:
+  %inv = sub i64 64, %s
+  %nlo = shl i64 %lo, %s
+  %nhi_a = shl i64 %hi, %s
+  %nhi_b = lshr i64 %lo, %inv
+  %nhi = or i64 %nhi_a, %nhi_b
+  %nhi_128 = zext i64 %nhi to i128
+  %nhi_up = shl i128 %nhi_128, 64
+  %nlo_128 = zext i64 %nlo to i128
+  %res = or i128 %nhi_up, %nlo_128
+  ret i128 %res
+}
+
+define internal i128 @zork_lshr_i128(i128 %val, i128 %sh) nounwind {
+entry:
+  %oob = icmp uge i128 %sh, 128
+  br i1 %oob, label %ret_zero, label %in_range
+
+ret_zero:
+  ret i128 0
+
+in_range:
+  %s = trunc i128 %sh to i64
+  %is_zero = icmp eq i64 %s, 0
+  br i1 %is_zero, label %ret_val, label %shift
+
+ret_val:
+  ret i128 %val
+
+shift:
+  %lo = trunc i128 %val to i64
+  %hi128 = lshr i128 %val, 64
+  %hi = trunc i128 %hi128 to i64
+  %ge64 = icmp uge i64 %s, 64
+  br i1 %ge64, label %lo_only, label %both
+
+lo_only:
+  %s2 = sub i64 %s, 64
+  %l_only = lshr i64 %hi, %s2
+  %l_only_128 = zext i64 %l_only to i128
+  ret i128 %l_only_128
+
+both:
+  %inv = sub i64 64, %s
+  %nhi = lshr i64 %hi, %s
+  %nlo_a = lshr i64 %lo, %s
+  %nlo_b = shl i64 %hi, %inv
+  %nlo = or i64 %nlo_a, %nlo_b
+  %nhi_128 = zext i64 %nhi to i128
+  %nhi_up = shl i128 %nhi_128, 64
+  %nlo_128 = zext i64 %nlo to i128
+  %res = or i128 %nhi_up, %nlo_128
+  ret i128 %res
 }
 
 define internal { i128, i1 } @zork_umul_ov_i128(i128 %lhs, i128 %rhs) nounwind {

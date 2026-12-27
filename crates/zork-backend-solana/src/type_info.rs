@@ -436,7 +436,7 @@ pub(crate) fn validate_solana_int_literals_in_val(val: &MirValue, context: &str)
                 validate_solana_int_literals_in_val(e, context)?;
             }
         }
-        MirValue::Not(inner) | MirValue::BitNot(inner) => {
+        MirValue::Not(inner) | MirValue::BitNot { inner, .. } => {
             validate_solana_int_literals_in_val(inner, context)?
         }
         MirValue::Binary { lhs, rhs, .. } => {
@@ -890,8 +890,8 @@ pub(crate) fn infer_val_type_with(
             }
         }
         MirValue::Not(_) => Some(MirType::Bool),
-        MirValue::BitNot(inner) => {
-            infer_val_type_with(inner, record_types, var_types, field_types, strict_literals)
+        MirValue::BitNot { inner, ty } => {
+            ty.clone().or_else(|| infer_val_type_with(inner, record_types, var_types, field_types, strict_literals))
         }
         MirValue::ArrayLiteral(elems) => {
             let elem = elems
@@ -983,7 +983,7 @@ fn mir_value_uses_msg_value(val: &MirValue) -> bool {
             entries.iter().any(|(k, v)| mir_value_uses_msg_value(k) || mir_value_uses_msg_value(v))
         }
         MirValue::ArrayLiteral(elems) => elems.iter().any(mir_value_uses_msg_value),
-        MirValue::Not(inner) | MirValue::BitNot(inner) => mir_value_uses_msg_value(inner),
+        MirValue::Not(inner) | MirValue::BitNot { inner, .. } => mir_value_uses_msg_value(inner),
         MirValue::Binary { lhs, rhs, .. } => {
             mir_value_uses_msg_value(lhs) || mir_value_uses_msg_value(rhs)
         }

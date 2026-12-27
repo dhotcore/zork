@@ -2772,7 +2772,10 @@ fn evm_emits_bitwise_ops_with_correct_shift_operand_order() {
                         value: MirValue::Binary {
                             op: MirBinOp::BitXor,
                             lhs: Box::new(MirValue::Local("t2".into())),
-                            rhs: Box::new(MirValue::BitNot(Box::new(MirValue::Local("a".into())))),
+                            rhs: Box::new(MirValue::BitNot {
+                                inner: Box::new(MirValue::Local("a".into())),
+                                ty: Some(MirType::Uint(256)),
+                            }),
                         },
                     },
                     MirStmt::Assign {

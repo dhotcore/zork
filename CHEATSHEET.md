@@ -2,13 +2,13 @@
   <img src="assets/zork-logo.svg" alt="Zork Logo" width="84" height="84" />
 </p>
 
-# Zork Cheat Sheet & Comparison Guide (v0.4.6)
+# Zork Cheat Sheet & Comparison Guide (v0.4.9)
 
 **Coming from Solidity (`0.8.x` / Cancun / Osaka) or Rust / Anchor (`0.30+` / Agave `4.4.2`)?**
 
 This guide maps **every single keyword, type, declaration, statement, safety rule, error code, and backend behavior** in Zork directly against **Solidity** and **Rust / Anchor** so you can read, write, verify, and ship cross-chain smart contracts from day one.
 
-> Everything in this guide is verified against the `v0.4.6` Zork compiler source (`zork-syntax`, `zork-checker`, `zork-backend-evm`, `zork-backend-solana`) and live-tested examples.
+> Everything in this guide is verified against the `v0.4.9` Zork compiler source (`zork-syntax`, `zork-checker`, `zork-backend-evm`, `zork-backend-solana`) and live-tested examples.
 
 ---
 
@@ -32,7 +32,7 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 
 ## 1. At-a-Glance Comparison
 
-| Concept | Solidity (`0.8.x`) | Rust / Anchor (`0.30+`) | **Zork (`v0.4.6`)** |
+| Concept | Solidity (`0.8.x`) | Rust / Anchor (`0.30+`) | **Zork (`v0.4.9`)** |
 |---|---|---|---|
 | **Syntax style** | C-like, `{}` braces, `;`, inheritance | Rust macros (`#[program]`, `#[derive(Accounts)]`) | **Flat, 2-space indented, clause-based** |
 | **Contract container** | `contract Foo is Bar { ... }` | `#[program] pub mod foo { ... }` | `contract Foo implements Bar` |
@@ -63,12 +63,12 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 
 ```text
 .zork source
-  -> zork-syntax         (2-space indent lexer, AST, Dict literals, indexed events, singleton)
-  -> zork-checker        (safety checks E0201-E0222, W0201/W0202, E0309, --warn-zero-transfer/E0210 + AST -> ZIR & typed CFG MIR)
-  -> zork-ir             (ZirModule + Control-Flow MirModule)
-  -> zork-verify         (SMT-LIB2 encoder + inductive action proofs -> Z3 solver)
-  -> zork-backend-evm    (validate_evm_mir + MIR -> direct .bin bytecode + strict Yul + Keccak-256 ABI JSON, payable/msg_value, checkData)
-  -> zork-backend-solana (MIR -> SBPF v3 LLVM IR .ll/.so + no_std Rust SBF crate + IDL JSON)
+  -> zork-syntax         (2-space indent lexer, AST, bitwise ops, match, array/Dict literals, indexed events, singleton)
+  -> zork-checker        (safety checks E0201-E0226, W0201-W0203, E0309, --warn-zero-transfer/E0210 + AST -> single typed CFG MIR)
+  -> zork-ir             (Control-Flow MirModule + typed MirExpr MirMetadata; ZirModule retired in v0.4.9)
+  -> zork-verify         (SMT-LIB2 encoder + inductive action proofs directly from MirModule -> Z3 solver)
+  -> zork-backend-evm    (validate_evm_mir + MIR -> direct .bin bytecode + strict Yul + Keccak-256 ABI JSON, custom errors, payable/msg_value, checkData)
+  -> zork-backend-solana (modular lib/idl/type_info/ir_ll/rust_sbf: MIR -> SBPF v3 LLVM IR .ll/.so + no_std Rust SBF crate + IDL JSON)
   -> zorkc / zork-lsp / zork-fmt / zork-wasm (Zork Studio IDE)
 ```
 
@@ -96,7 +96,7 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 - **No `solc` required**: `zork-backend-evm` runs pre-emit `validate_evm_mir` and emits deployable `.bin` directly in pure Rust, plus auditable strict `.yul`, custom `error` ABI entries, and `.abi.json`.
 - **`payable` & `msg_value`**: Actions are non-payable by default; opt in with `payable action` and read `msg_value` (rejected atomically on Solana under `--target all`).
 
-### Solana Runtime Model (`v0.4.6`)
+### Solana Runtime Model (`v0.4.9`)
 
 - **Dual SBPF v3 backends**:
   - Standalone LLVM IR (`zorkc build --target solana --emit-sbf`) -> `.ll` -> SBPF v3 `.so` (**0 undefined symbols**, direct `murmur3_32` syscalls).
@@ -169,7 +169,7 @@ Every keyword in `crates/zork-syntax/src/token.rs` (`lookup_keyword`), plus cont
 | `let` | `<type> x = ...;` | `let x = ...;` | Local immutable binding |
 | `mut` | *(default mutable)* | `mut` / `#[account(mut)]` | Mutable parameter (`x: mut T`) or local (`let mut x = ...`) |
 | `if` | `if (cond) { ... }` | `if cond { ... }` | Conditional branch (supports `else if` & `else`) |
-| `match` | *(no native match)* | `match x { ... }` | Reserved keyword (not yet implemented in parser) |
+| `match` | *(no native match)* | `match x { ... }` | Pattern-matching statement on enum variants / values (`E0215` unknown-variant check) |
 | `for` | `for (uint i = 0; i < N; i++)` | `for item in items` | Bounded loop (`Array<T, N>` or const `<= 64`, `E0216`) |
 | `in` | *(N/A)* | `in` | Iterator keyword in `for item in iter` |
 | `return` | `return expr;` | `return expr;` | Returns value (or exits unit action) |
@@ -304,10 +304,14 @@ return                                      # or `return expr`
 | 1 | `or` | `||` |
 | 2 | `and` | `&&` |
 | 3 | `==`, `!=`, `<`, `<=`, `>`, `>=` | same |
-| 4 | `+`, `-` | same (checked) |
-| 5 | `*`, `/`, `%` | same (checked; `/ 0` and `% 0` rejected by `E0207`) |
-| 6 | `not`, unary `-` | `!`, unary `-` |
-| 7 | `.field`, `[index]`, `fn(args)`, `old(expr)`, `(expr)` | same |
+| 4 | `|` | bitwise OR |
+| 5 | `^` | bitwise XOR |
+| 6 | `&` | bitwise AND |
+| 7 | `<<`, `>>` | bit shifts |
+| 8 | `+`, `-` | same (checked) |
+| 9 | `*`, `/`, `%` | same (checked; `/ 0` and `% 0` rejected by `E0207`) |
+| 10 | `not`, `~`, unary `-` | `!`, `~`, unary `-` |
+| 11 | `.field`, `[index]`, `fn(args)`, `old(expr)`, `Enum::Variant`, `[...]`, `(expr)` | same |
 
 ---
 
@@ -401,7 +405,7 @@ contract SafeVault
 
 Putting `pool.total_deposited = next_total` *after* `transfer` is a compile-time **`E0202`** error — the exact bug behind classic Solidity reentrancy exploits.
 
-### Pattern C: Solana PDA Validation + Custom CPI + SPL Token CPI (`v0.4.6`)
+### Pattern C: Solana PDA Validation + Custom CPI + SPL Token CPI (`v0.4.9`)
 
 Verified patterns from [`examples/solana_cpi/`](examples/solana_cpi/README.md):
 
@@ -456,17 +460,17 @@ Built-in System Program & SPL Token CPI helpers (`SplBridge`):
 | `E0202` | Checker | CEI / reentrancy violation (write / `mint` / `burn` / `destroy` after `transfer` or `call`) | Move state effects **before** interactions |
 | `E0203` | Checker | Linear resource destroyed more than once | Destroy each resource at most once |
 | `E0204` | Checker | `Amount<T, decimals: N>` unit mismatch | Match `decimals:` across assignments/transfers |
-| `E0205` | Checker | Mutating a non-`mut` parameter | Mark parameter as `name: mut Type` |
-| `E0206` | Checker | Impure `view` (mutation, transfer, mint, burn, create, destroy, or call) | Keep `view` read-only |
+| `E0205` | Checker | Invalid assignment target, reassigning immutable `let`/`for` var, or mutating a non-`mut` parameter | Mark parameter/local as `mut` and assign to a variable/field/index |
+| `E0206` | Checker | Impure `view` (mutation, transfer, mint, burn, create, destroy, external or impure helper call) | Keep `view` read-only |
 | `E0207` | Checker | Division or modulo by zero literal (`0` or `0x0`) | Guard divisor with `requires b > 0` |
 | `E0208` | Checker | Self-transfer / double-spend hazard (`transfer amt from x to x`) | Ensure distinct source and destination |
-| `E0209` | Checker | `mint`, `burn`, or `destroy` under `by anyone` | Restrict `by` to an authority |
-| `E0210` | Checker (warning, opt-in) | Unguarded zero-amount transfer (`--warn-zero-transfer`) | Add `requires amount > 0` or leave silent for EIP-20 |
+| `E0209` | Checker | `mint`, `burn`, or `destroy` under `by anyone` (including via helper calls) | Restrict `by` to an authority |
+| `E0210` | Checker (warning, opt-in) | Unguarded zero-amount transfer (`--warn-zero-transfer`, LSP severity `2`) | Add `requires amount > 0` or leave silent for EIP-20 |
 | `E0211` | Checker | `Dict` / `Map` without exactly 2 type args `<K, V>` | Supply both key and value types |
 | `E0212` | Checker | Dictionary key type mismatch in literal | Match declared key type |
 | `E0213` | Checker | Dictionary value type mismatch in literal | Match declared value type |
 | `E0214` | Checker | Dictionary index key type mismatch | Index with matching key type |
-| `E0215` | Checker | Dictionary assignment value type mismatch | Assign matching value type |
+| `E0215` | Checker | Dictionary assignment value type mismatch or unknown `enum` variant in `match` | Assign matching value type / valid variant |
 | `E0216` | Checker | Unsupported / unbounded `for` loop iterator | Use `Array<T, N>` or const int with `N <= 64` |
 | `E0217` | Checker | Duplicate declaration in contract namespace | Rename duplicate `const`/`role`/`entity`/`resource`/`struct`/`enum`/`event`/`error`/`helper`/`action`/`view` |
 | `E0218` | Checker | Undeclared event or wrong argument count in `emits` | Match declared `event` name and arity |
@@ -474,11 +478,18 @@ Built-in System Program & SPL Token CPI helpers (`SplBridge`):
 | `E0220` | Checker | Multiple parameters of the same `singleton entity` in one function | Pass each singleton at most once |
 | `E0221` | Checker | Out-of-range or negative-unsigned typed integer literal (`300u8`, `-1u8`, `128i8`) | Stay within suffix bit-width bounds |
 | `E0222` | Checker | Bare decimal literal not supported | Use scaled integer units with `Amount<T, decimals: N>` |
+| `E0223` | Checker | `old(...)` used outside an `ensures` clause | Move `old(...)` into `ensures` |
+| `E0224` | Checker | Unsupported expression in declaration clause or lowering | Simplify expression (no silent fallback) |
+| `E0225` | Checker | `value` attached to a local helper call | Only attach `value` to external calls |
+| `E0226` | Checker | Recursive helper cycle or helper inline depth limit (`8`) exceeded | Remove recursion / flatten helper call chain |
 | `E0309` | Checker | Event has more than 3 `indexed` parameters | Keep `indexed` count `<= 3` (EVM `LOG4` limit) |
 | `W0201` | Checker (warning) | `upgradeable by` is metadata only | Proxy upgrade codegen not yet emitted |
 | `W0202` | Checker (warning) | `@attr(...)` decorator is metadata only | Recorded in AST, not applied by backends |
+| `W0203` | Checker (warning) | `automated` `when` references a non-singleton record | Mark entity `singleton` to evaluate in EVM `checkUpkeep` |
+| `W0301` | LSP (warning) | `validate_evm_mir` backend warning | Fix EVM backend incompatibility (e.g. external call without callee) |
+| `W0302` | LSP (warning) | `validate_solana_mir` backend warning | Fix Solana backend incompatibility (e.g. `payable` action) |
 
-### Solana Runtime Custom Error Codes (`v0.4.6`)
+### Solana Runtime Custom Error Codes (`v0.4.9`)
 
 | Code | Meaning |
 |---|---|
@@ -541,5 +552,5 @@ Outputs in `-o out`:
 3. **Use `let` with `not`/`and`/`or`**, not `!`/`&&`/`||`, and no `Result<()>` wrapper on `action`.
 4. **Linear `resource` types**: A `resource` cannot be destroyed twice (`E0203`) or self-transferred (`E0208`).
 5. **No unbounded loops**: `for` loops require a fixed-length `Array<T, N>` or integer constant `<= 64` (`E0216`).
-6. **`match` is reserved, not yet parsed**: Use `if` / `else if` / `else` or `requires` clauses.
+6. **`match` is statement-only**: Use `match` statements for branching on enum variants/values; `match` expressions are not yet supported.
 7. **Solana CPI uses flat account indices**: e.g. `call voting_token_mint(0, 0, recipient, amount)` and `call system_create_account(lamports, 82, 3)`.

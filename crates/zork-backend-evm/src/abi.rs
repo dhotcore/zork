@@ -644,6 +644,9 @@ impl ModuleTypeInfo {
                 }
             }
             MirValue::Not(_) => Some(MirType::Bool),
+            MirValue::BitNot { inner, ty } => {
+                ty.clone().or_else(|| self.infer_val_type(func_name, inner, rec_params))
+            }
             MirValue::Binary { op, lhs, rhs } => match op {
                 MirBinOp::Eq
                 | MirBinOp::NotEq
@@ -669,6 +672,23 @@ impl ModuleTypeInfo {
     ) -> bool {
         self.infer_val_type(func_name, val, rec_params)
             .is_some_and(|t| is_signed_mir_type(&t))
+    }
+
+    pub fn unsigned_mask_bits_for_type(ty: &MirType) -> Option<u16> {
+        if is_signed_mir_type(ty) {
+            return None;
+        }
+        mir_type_bits(ty).filter(|&b| b > 0 && b < 256)
+    }
+
+    pub fn unsigned_mask_bits(
+        &self,
+        func_name: &str,
+        val: &MirValue,
+        rec_params: &HashMap<String, String>,
+    ) -> Option<u16> {
+        let ty = self.infer_val_type(func_name, val, rec_params)?;
+        Self::unsigned_mask_bits_for_type(&ty)
     }
 
     pub fn transfer_check_bits(

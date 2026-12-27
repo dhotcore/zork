@@ -994,7 +994,10 @@ mod tests {
         use zork_ir::mir::{MirBinOp, MirValue};
         let v = MirValue::Binary {
             op: MirBinOp::BitAnd,
-            lhs: Box::new(MirValue::BitNot(Box::new(MirValue::Local("x".into())))),
+            lhs: Box::new(MirValue::BitNot {
+                inner: Box::new(MirValue::Local("x".into())),
+                ty: None,
+            }),
             rhs: Box::new(MirValue::Binary {
                 op: MirBinOp::Shl,
                 lhs: Box::new(MirValue::Int("1u64".into())),

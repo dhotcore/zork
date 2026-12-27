@@ -3,12 +3,12 @@ name: zork-contracts
 description: Write, check, Z3-verify, compile, deploy, and audit smart contracts in the Zork language for both EVM (Yul/solc bytecode) and Solana (SBF/LLVM IR). Use whenever the user asks to create, edit, test, or review a .zork contract.
 ---
 
-# Zork Smart Contract Language — Complete Agent Reference (v0.4.6)
+# Zork Smart Contract Language — Complete Agent Reference (v0.4.9)
 
-Zork is a flat, 2-space-indented, declarative, safety-first smart contract language that replaces Solidity (EVM) and Anchor/Rust (Solana). Every contract compiles through a single typed Control-Flow MIR (`MirModule`) to:
+Zork is a flat, 2-space-indented, declarative, safety-first smart contract language that replaces Solidity (EVM) and Anchor/Rust (Solana). Every contract compiles through a single typed Control-Flow MIR (`MirModule` with typed `MirExpr` `MirMetadata`; `ZirModule` retired in `v0.4.9`) to:
 
-- **EVM**: Pure-Rust Shanghai/Cancun/Osaka bytecode assembler (`.bin`, zero `solc` dependency, optional EIP-1153 `TLOAD`/`TSTORE` guard, gas opts) + strict auditable Yul (`.yul`) + Ethereum Keccak-256 `.abi.json` (MetaMask-ready `singleton entity`, explicit `payable` + `msg_value`, custom `error` ABI wiring, `validate_evm_mir`, real `ExternalCall` `CALL`/`STATICCALL`, `indexed` event topics, dynamic `String`/`Bytes` storage/returns/events, and Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)`).
-- **Solana**: `sbf-solana-solana` LLVM IR (`.ll`) + Anchor-compatible `.idl.json` (`events`, `errors`, `isSigner`, exact error codes `1`–`19`) + native SBPF v3 `no_std` Rust crate (`.rs`) and `--emit-sbf` `.so` binary with **32-byte native `Pubkey` wire ABI**, **Anchor/Borsh `String`/`Bytes`** (length-prefixed 16-byte KV chunks + `u32 LE` wire format), `Map<_, String>`/`Map<_, Bytes>` inference, typed `seed [...]` PDA support (including 32-byte LE `u256`/`i256`), `Emit` logs via `sol_log`, `MAX_ACCOUNTS = 16`, and `sol_invoke_signed_c` CPI helpers with pre-CPI owner/writable guards.
+- **EVM**: Pure-Rust Shanghai/Cancun/Osaka bytecode assembler (`.bin`, zero `solc` dependency, optional EIP-1153 `TLOAD`/`TSTORE` guard, gas opts) + strict auditable Yul (`.yul`) + Ethereum Keccak-256 `.abi.json` (MetaMask-ready `singleton entity`, explicit `payable` + `msg_value`, structured custom `error` encoding with `keccak256` 4-byte selector + ABI args, `validate_evm_mir`, real `ExternalCall` `CALL`/`STATICCALL` with return binding & ETH forwarding, `indexed` event topics, dynamic `String`/`Bytes` storage/returns/events, and Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)`).
+- **Solana**: Modular backend (`lib.rs`, `idl.rs`, `type_info.rs`, `ir_ll.rs`, `rust_sbf.rs`) emitting `sbf-solana-solana` LLVM IR (`.ll`) + Anchor-compatible `.idl.json` (`events`, `errors`, `isSigner`, exact error codes `1`–`19`, `"args": []` for entity/singleton record params) + native SBPF v3 `no_std` Rust crate (`.rs`) and `--emit-sbf` `.so` binary with **Anchor-idiomatic 0-byte `ix_data` record params**, **32-byte native `Pubkey` wire ABI**, **Anchor/Borsh `String`/`Bytes`** (length-prefixed 16-byte KV chunks + `u32 LE` wire format), `Map<_, String>`/`Map<_, Bytes>` inference, typed `seed [...]` PDA support (including 32-byte LE `u256`/`i256`), `Emit` logs via `sol_log` (incl. UTF-8), structured custom error codes (`100 + idx`), `MAX_ACCOUNTS = 16`, and `sol_invoke_signed_c` CPI helpers with pre-CPI owner/writable guards.
 
 > Quick syntax lookup: see [`CHEATSHEET.md`](../../CHEATSHEET.md).
 
@@ -17,14 +17,14 @@ Zork is a flat, 2-space-indented, declarative, safety-first smart contract langu
 ```text
 .zork source
   -> zork-diagnostics    (Span, Severity, Diagnostic shared types)
-  -> zork-syntax         (indentation-aware lexer, AST, clause parser)
-  -> zork-checker        (safety rules E0201-E0222, W0201/W0202, E0309, opt-in E0210 + AST -> ZirModule / MirModule)
-  -> zork-ir             (ZirModule + Control-Flow MirModule)
-  -> zork-verify         (QF_LIA SMT-LIB2 encoder + Z3 solver)
+  -> zork-syntax         (indentation-aware lexer, AST, bitwise ops, match, array literals, clause parser)
+  -> zork-checker        (safety rules E0201-E0226, W0201-W0203, E0309, opt-in E0210 + AST -> MirModule)
+  -> zork-ir             (Control-Flow MirModule + typed MirExpr MirMetadata; ZirModule retired in v0.4.9)
+  -> zork-verify         (QF_LIA SMT-LIB2 encoder + Z3 solver directly from MirModule)
   -> zork-backend-evm    (MIR -> strict Yul, pure-Rust Keccak-256 ABI, native .bin asm)
-  -> zork-backend-solana (MIR -> sbf-solana-solana LLVM IR + .idl.json + .rs / .so SBPF v3)
-  -> zork-fmt            (trailing-whitespace & newline normalizer)
-  -> zork-lsp            (stdio JSON-RPC 2.0 diagnostics, completions, hover)
+  -> zork-backend-solana (modular lib/idl/type_info/ir_ll/rust_sbf -> .ll + .idl.json + .rs / .so SBPF v3)
+  -> zork-fmt            (AST round-trip validated formatter & whitespace/CRLF normalizer)
+  -> zork-lsp            (stdio JSON-RPC 2.0 diagnostics incl. W0201-W0203/W0301/W0302/E0210, completions, hover)
   -> zorkc               (CLI: init, check, verify, build, fmt)
 ```
 
@@ -148,16 +148,20 @@ fail "reason"
 return                        # or `return expr`
 ```
 
-> **Note**: `match` is a reserved keyword in the lexer, but not yet implemented in `parse_stmt`.
+> **Note**: `match` is implemented as a statement (`Stmt::Match`, with `E0215` unknown-variant checks). Expression-position `match` is not yet supported.
 
 ### Operator Precedence (Lowest -> Highest)
 1. `or`
 2. `and`
 3. `==`, `!=`, `<`, `<=`, `>`, `>=`
-4. `+`, `-` (`safeAdd` / `safeSub`)
-5. `*`, `/`, `%` (`safeMul` / `safeDiv` / `safeMod`)
-6. `not` (prefix unary)
-7. `.field`, `[index]` (postfix), `fn(args)`, `old(expr)`, `(expr)`
+4. `|` (bitwise OR)
+5. `^` (bitwise XOR)
+6. `&` (bitwise AND)
+7. `<<`, `>>` (bit shifts)
+8. `+`, `-` (`safeAdd` / `safeSub`)
+9. `*`, `/`, `%` (`safeMul` / `safeDiv` / `safeMod`)
+10. `not`, `~`, unary `-` (prefix unary)
+11. `.field`, `[index]` (postfix), `fn(args)`, `old(expr)`, `Enum::Variant`, `[...]`, `(expr)`
 
 ---
 
@@ -175,48 +179,58 @@ return                        # or `return expr`
 | `E0202` | Checker | CEI / reentrancy violation: assignment, `mint`, or `burn` after `transfer` or `call` | Move all state writes, `mint`, and `burn` **before** `transfer`/`call` |
 | `E0203` | Checker | Linear resource destroyed more than once (`destroy x` twice) | Destroy each resource at most once per action |
 | `E0204` | Checker | `Amount<T, decimals: N>` unit mismatch on assignment | Use matching `decimals:` values |
-| `E0205` | Checker | Mutating a parameter field without `mut` | Declare parameter as `name: mut Type` |
-| `E0206` | Checker | Impure `view` (contains assignment, transfer, mint, burn, create, destroy, or call) | Keep `view` read-only (`let` / `return` only) |
+| `E0205` | Checker | Invalid assignment target, reassigning immutable `let`/`for` var, or mutating a non-`mut` parameter | Mark parameter/local as `mut` and assign to a valid l-value |
+| `E0206` | Checker | Impure `view` (mutation, transfer, mint, burn, create, destroy, external or impure helper call) | Keep `view` read-only (`let` / `return` only) |
 | `E0207` | Checker | Division or modulo by literal `0` | Guard denominator with `requires b > 0` and never divide/mod by `0` |
 | `E0208` | Checker | Self-transfer double-spend hazard (`transfer amt from x to x`) | Ensure `from` and `to` are distinct |
-| `E0209` | Checker | Privilege escalation: `mint`, `burn`, or `destroy` on a `by anyone` action | Restrict `by` to an authority (e.g. `by supply.authority`, `by owner`, `by caller`) |
-| `E0210` | Checker (warning, opt-in) | Unguarded zero-amount `transfer` (or `transfer`/`transferFrom` action). Silent by default; enabled via `--warn-zero-transfer` | Add `requires amount > 0` (or keep silent for EIP-20 zero-value transfers) |
+| `E0209` | Checker | Privilege escalation: `mint`, `burn`, or `destroy` on a `by anyone` action (including via helper calls) | Restrict `by` to an authority (e.g. `by supply.authority`, `by owner`, `by caller`) |
+| `E0210` | Checker (warning, opt-in) | Unguarded zero-amount `transfer` (silent by default; `--warn-zero-transfer`, LSP severity `2`) | Add `requires amount > 0` (or keep silent for EIP-20 zero-value transfers) |
+| `E0215` | Checker | Dictionary value type mismatch or unknown `enum` variant in `match` | Match value type / declared enum variant |
 | `E0220` | Checker | Duplicate parameters of the same `singleton entity` in one function | Pass each `singleton entity` at most once per function |
 | `E0221` | Checker | Out-of-range or negative-unsigned typed integer literal (`300u8`, `-1u8`, `128i8`) | Use a literal within the suffix's bit-width bounds |
 | `E0222` | Checker | Bare decimal literal is not supported | Use scaled integer units with `Amount<T, decimals: N>` |
+| `E0223` | Checker | `old(...)` used outside an `ensures` clause | Move `old(...)` into `ensures` |
+| `E0224` | Checker | Unsupported expression in declaration clause or lowering | Simplify expression (no silent fallback) |
+| `E0225` | Checker | `value` attached to a local helper call | Only attach `value` to external calls |
+| `E0226` | Checker | Recursive helper cycle or helper inline depth limit (`8`) exceeded | Remove recursion / flatten helper chain |
 | `E0309` | Checker | Event declares more than 3 `indexed` parameters | Keep at most 3 `indexed` parameters per event |
 | `W0201` | Checker (warning) | `upgradeable by` is recorded as metadata only | Proxy upgrade codegen is not yet emitted |
 | `W0202` | Checker (warning) | `@attr(...)` decorator is recorded as metadata only | Recorded in AST, not applied by backends |
+| `W0203` | Checker (warning) | `automated` `when` references a non-singleton record | Mark entity `singleton` to evaluate in EVM `checkUpkeep` |
+| `W0301` | LSP (warning) | `validate_evm_mir` backend warning | Fix EVM incompatibility |
+| `W0302` | LSP (warning) | `validate_solana_mir` backend warning | Fix Solana incompatibility (e.g. `payable` action) |
 
 ---
 
-## 6. Compiler Semantics & Architecture Notes (`v0.4.6`)
+## 6. Compiler Semantics & Architecture Notes (`v0.4.9`)
 
-What the `v0.4.6` compiler actually lowers, checks, and proves:
+What the `v0.4.9` compiler actually lowers, checks, and proves:
 
-1. **Full expression & control-flow lowering**:
-   - `lower_contract_to_mir` lowers `init`, `action`, `view`, `helper` (inlined/lowered), `const`, `role`, `enum`, `struct`, `event`, `error`, and `ensures`.
-   - `if` / `else if` / `else`, bounded `for` (`Array<T, N>` or const `<= 64`, `E0216`), `fail`, `let` / `let mut`, nested `Dict`/`Map` reads/writes, comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), `and`/`or`/`not`, and checked arithmetic (`safeAdd`/`safeSub`/`safeMul`/`safeDiv`/`safeMod`, signed & unsigned) are lowered end-to-end across both EVM and Solana.
-   - `Amount<T, decimals: N>` preserves its underlying integer width `T` (e.g., `u128`, `u256`).
+1. **Single-IR pipeline & full expression/control-flow lowering**:
+   - `ZirModule` and `mir_bridge.rs` are retired; `lower_contract_to_mir` produces a single typed `MirModule` with typed `MirExpr` `MirMetadata` (`invariants`, `action_ensures`, `consts`, `roles`, `field.default`).
+   - Lowers `init`, `action`, `view`, `helper` (inlined with depth limit `8` and cycle check `E0226`), `const`, `role`, `enum` (`Enum::Variant`), `struct`, `event`, `error`, and `ensures`.
+   - `if` / `else if` / `else`, `match` statements, bitwise ops (`&`, `|`, `^`, `~`, `<<`, `>>`), array literals (`[...]`), bounded `for` (`Array<T, N>` or const `<= 64`, `E0216`), `fail`, immutable `let` / mutable `let mut`, nested `Dict`/`Map` reads/writes, comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), `and`/`or`/`not`, and checked arithmetic (`safeAdd`/`safeSub`/`safeMul`/`safeDiv`/`safeMod`, signed & unsigned) are lowered end-to-end across both EVM and Solana.
 2. **EVM backend specifics (`zork-backend-evm`)**:
    - Pure-Rust native bytecode assembler (`.bin`, zero `solc` required) supporting **Shanghai** (`PUSH0`, default), **Cancun** (EIP-1153 `TLOAD`/`TSTORE`/`MCOPY`), and **Osaka** (`CLZ`), plus strict auditable `.yul` and Keccak-256 `.abi.json`.
    - Pre-emit `validate_evm_mir` rejects invalid MIR (missing callees, unsupported dynamic external call args) without panicking.
-   - `singleton entity` omits `bytes32` record IDs from EVM ABIs, selectors, and calldata (`std/erc20.zork`, `examples/token_suite/modules/erc20_standard.zork`). Keyed `entity` records use `bytes32` record handles (used in `std/token.zork`, `examples/token.zork`, `examples/production/prod_token.zork`, and `examples/token_suite/token.zork`).
+   - `singleton entity` omits `bytes32` record IDs from EVM ABIs, selectors, and calldata (`std/token.zork`, `std/erc20.zork`, `examples/token.zork`, `examples/production/prod_token.zork`, `examples/token_suite/token.zork`, `examples/token_suite/modules/erc20_standard.zork`).
    - Actions are non-payable by default; opt in with `payable action` + `msg_value` (rejected atomically on Solana under `--target all`).
-   - Real `CALL`/`STATICCALL` `ExternalCall` with revert bubbling, custom `error` ABI entries, `LOG1`–`LOG4` events with canonical 32-byte `keccak256("Event(types...)")` topic0 + up to 3 `indexed` topics, dynamic `String`/`Bytes` ABI encoding, and Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)` with `checkData` forwarding.
+   - Real `CALL`/`STATICCALL` `ExternalCall` with return binding (`ret_dst`), ETH forwarding (`eth_value`), and revert bubbling; structured custom `error` ABI encoding (`keccak256` 4-byte selector + ABI args, lazy `else_bb` evaluation on `requires ... else Err(expr)`); `LOG1`–`LOG4` events with canonical 32-byte `keccak256("Event(types...)")` topic0 + up to 3 `indexed` topics; dynamic `String`/`Bytes` ABI encoding; overflow-safe `codesize()` guards on `init` dynamic string decoding; and Chainlink `checkUpkeep(bytes checkData)` / `performUpkeep(bytes)` with `checkData` forwarding.
 3. **Solana backend specifics (`zork-backend-solana`)**:
+   - Modularized into `lib.rs`, `idl.rs`, `type_info.rs`, `ir_ll.rs`, and `rust_sbf.rs`.
    - Dual SBPF v3 backends: standalone `sbf-solana-solana` LLVM IR (`.ll` → `.so` via `--emit-sbf`, **0 undefined symbols**) and zero-dependency `no_std` Rust SBF crate (`.rs` → `.so` via `cargo-build-sbf`).
-   - Lossless 32-byte `Pubkey` wire ABI & paired `(lo, hi)` KV storage, Anchor/Borsh `String`/`Bytes` (length-prefixed 16-byte KV chunks + `u32 LE` wire encoding), `Map<_, String>` / `Map<_, Bytes>`, typed `seed [...]` PDA validation (including 32-byte LE `u256`/`i256`), `Emit` logs via `sol_log`, `MAX_ACCOUNTS = 16`, `sol_get_clock_sysvar` for `automated`, and `sol_invoke_signed_c` CPI helpers (`std/solana.zork`).
+   - Anchor-idiomatic 0-byte `ix_data` for entity/singleton record params (matching IDL `"args": []`), lossless 32-byte `Pubkey` wire ABI & paired `(lo, hi)` KV storage, Anchor/Borsh `String`/`Bytes` (length-prefixed 16-byte KV chunks + `u32 LE` wire encoding), `Map<_, String>` / `Map<_, Bytes>`, typed `seed [...]` PDA validation (including 32-byte LE `u256`/`i256`), `Emit` logs via `sol_log` (incl. UTF-8), structured custom error codes (`100 + idx`), `MAX_ACCOUNTS = 16`, `sol_get_clock_sysvar` for `automated`, and `sol_invoke_signed_c` CPI helpers (`std/solana.zork`).
    - Anchor-compatible `.idl.json` includes `accounts` (`isSigner`, `seeds`), `args`, `events`, `errors`, and `automated`.
 4. **Formal Verification (`zork-verify` + Z3)**:
-   - Encodes real SMT-LIB2 assertions with inductive action-step proofs, SSA `init` modeling, entity defaults, sound pre-state nested `Dict`/`Array` domain bounds, and `INIT_CHECK` satisfiability guards.
+   - Encodes real SMT-LIB2 assertions directly from typed `MirModule`/`MirMetadata` with inductive action-step proofs, SSA `init` modeling, entity defaults, sound pre-state nested `Dict`/`Array` domain bounds, and `INIT_CHECK` satisfiability guards.
    - Reports counterexamples (`FAILED`) when violated, `VERIFIED` only on real Z3 proofs, and `SolverUnavailable` if `z3` is absent.
 5. **Imports & Aliases**:
    - `zorkc` recursively resolves, parses, checks, and merges imported `.zork` files (`::` maps to `/`), exiting non-zero on missing or invalid imports.
    - `Dict<K, V>` and `Map<K, V>` are exact aliases.
 6. **Current Known Scope Limits**:
-   - `match` is reserved in the lexer but not yet parsed in `parse_stmt`.
-   - `upgradeable by` (`W0201`) and `@attr(...)` (`W0202`) are recorded as metadata only.
+   - `match` is statement-only (not yet expression-position).
+   - Non-literal dynamic `string`/`bytes` custom error args in `asm.rs` still emit a `(32, word)` placeholder.
+   - `upgradeable by` (`W0201`), `@attr(...)` (`W0202`), and non-singleton `checkUpkeep` `when` (`W0203`) emit warnings / metadata only.
    - Native `ecrecover` / Ed25519 signature recovery is not yet built in.
 
 ---

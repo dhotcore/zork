@@ -5,13 +5,12 @@ pub mod asm;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use zork_ir::mir::{MirBinOp, MirModule, MirStmt, MirTerminator, MirType, MirValue};
-use zork_ir::ZirModule;
+use zork_ir::mir::{MirBinOp, MirErrorRef, MirModule, MirStmt, MirTerminator, MirType, MirValue};
 
 use crate::abi::{
-    abi_encode_dynamic_words, abi_type_name, event_signature, event_topic, function_selector,
-    is_dynamic_abi_type, is_singleton_param, keccak256, parse_int_256_be, resolve_external_call,
-    ModuleTypeInfo, StorageLayout, OWNER_SLOT, REENTRANCY_GUARD_SLOT,
+    abi_encode_dynamic_words, abi_type_name, error_selector, event_signature, event_topic,
+    function_selector, is_dynamic_abi_type, is_singleton_param, keccak256, parse_int_256_be,
+    resolve_external_call, ModuleTypeInfo, StorageLayout, OWNER_SLOT, REENTRANCY_GUARD_SLOT,
 };
 
 struct YulEnv<'a> {
@@ -103,6 +102,123 @@ fn emit_yul_param_checks(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn emit_yul_revert_error(
+    out: &mut String,
+    indent: &str,
+    mir: &MirModule,
+    err_ref: &MirErrorRef,
+    env: &YulEnv<'_>,
+    layout: &mut StorageLayout,
+    in_init: bool,
+    emit_mem_base: u64,
+) {
+    let Some(err_decl) = mir.errors.iter().find(|e| e.name == err_ref.name) else {
+        out.push_str(&format!("{indent}revert(0, 0)\n"));
+        return;
+    };
+    let sel = error_selector(&err_ref.name, mir).unwrap_or(0);
+    let body_base = emit_mem_base + 4;
+    let head_len = (err_decl.params.len() as u64) * 32;
+    let has_runtime_dyn = err_decl.params.iter().enumerate().any(|(i, (_, t))| {
+        is_dynamic_abi_type(t) && !matches!(err_ref.args.get(i), Some(MirValue::Str(_)))
+    });
+    out.push_str(&format!("{indent}{{\n"));
+    out.push_str(&format!(
+        "{indent}  mstore(0x{emit_mem_base:x}, shl(224, 0x{sel:08x}))\n"
+    ));
+    if has_runtime_dyn {
+        out.push_str(&format!("{indent}  let _err_tail := {head_len}\n"));
+    }
+    let mut tail_off = head_len;
+    for (i, (_, ty)) in err_decl.params.iter().enumerate() {
+        let head_abs = body_base + (i as u64) * 32;
+        let Some(arg) = err_ref.args.get(i) else {
+            out.push_str(&format!("{indent}  mstore(0x{head_abs:x}, 0)\n"));
+            continue;
+        };
+        if is_dynamic_abi_type(ty) {
+            if let MirValue::Str(s) = arg {
+                let (len, words) = abi_encode_dynamic_words(s.as_bytes());
+                if has_runtime_dyn {
+                    out.push_str(&format!("{indent}  mstore(0x{head_abs:x}, _err_tail)\n"));
+                    out.push_str(&format!(
+                        "{indent}  let _etptr_{i} := add(0x{body_base:x}, _err_tail)\n"
+                    ));
+                    out.push_str(&format!("{indent}  mstore(_etptr_{i}, {len})\n"));
+                    for (wi, word) in words.iter().enumerate() {
+                        let woff = 32 + wi * 32;
+                        out.push_str(&format!(
+                            "{indent}  mstore(add(_etptr_{i}, {woff}), 0x{})\n",
+                            word.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                        ));
+                    }
+                    let adv = 32 + (words.len() as u64) * 32;
+                    out.push_str(&format!("{indent}  _err_tail := add(_err_tail, {adv})\n"));
+                } else {
+                    out.push_str(&format!("{indent}  mstore(0x{head_abs:x}, {tail_off})\n"));
+                    let t_abs = body_base + tail_off;
+                    out.push_str(&format!("{indent}  mstore(0x{t_abs:x}, {len})\n"));
+                    for (wi, word) in words.iter().enumerate() {
+                        let w_abs = t_abs + 32 + (wi as u64) * 32;
+                        out.push_str(&format!(
+                            "{indent}  mstore(0x{w_abs:x}, 0x{})\n",
+                            word.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                        ));
+                    }
+                    tail_off += 32 + (words.len() as u64) * 32;
+                }
+            } else if matches!(arg, MirValue::Field { .. }) {
+                let slot_expr = emit_target_slot_yul(arg, env, layout, in_init);
+                let scratch = env.scratch_off;
+                out.push_str(&format!(
+                    "{indent}  let _efs_{i} := {slot_expr}\n\
+                     {indent}  let _efh_{i} := sload(_efs_{i})\n\
+                     {indent}  mstore(0x{head_abs:x}, _err_tail)\n\
+                     {indent}  let _etptr_{i} := add(0x{body_base:x}, _err_tail)\n\
+                     {indent}  switch and(_efh_{i}, 1)\n\
+                     {indent}  case 0 {{\n\
+                     {indent}    let _efl_{i} := shr(1, and(_efh_{i}, 0xff))\n\
+                     {indent}    mstore(_etptr_{i}, _efl_{i})\n\
+                     {indent}    mstore(add(_etptr_{i}, 32), and(_efh_{i}, not(0xff)))\n\
+                     {indent}    _err_tail := add(_err_tail, 64)\n\
+                     {indent}  }}\n\
+                     {indent}  default {{\n\
+                     {indent}    let _efl_{i} := shr(1, _efh_{i})\n\
+                     {indent}    mstore(_etptr_{i}, _efl_{i})\n\
+                     {indent}    mstore({scratch}, _efs_{i})\n\
+                     {indent}    let _efd_{i} := keccak256({scratch}, 32)\n\
+                     {indent}    for {{ let _ek_{i} := 0 }} lt(_ek_{i}, _efl_{i}) {{ _ek_{i} := add(_ek_{i}, 32) }} {{\n\
+                     {indent}      mstore(add(add(_etptr_{i}, 32), _ek_{i}), sload(add(_efd_{i}, shr(5, _ek_{i}))))\n\
+                     {indent}    }}\n\
+                     {indent}    let _efp_{i} := and(add(_efl_{i}, 31), not(31))\n\
+                     {indent}    _err_tail := add(_err_tail, add(32, _efp_{i}))\n\
+                     {indent}  }}\n"
+                ));
+            } else {
+                let v_expr = emit_val(arg, env, layout, in_init);
+                out.push_str(&format!("{indent}  mstore(0x{head_abs:x}, _err_tail)\n"));
+                out.push_str(&format!(
+                    "{indent}  let _etptr_{i} := add(0x{body_base:x}, _err_tail)\n"
+                ));
+                out.push_str(&format!("{indent}  mstore(_etptr_{i}, 32)\n"));
+                out.push_str(&format!("{indent}  mstore(add(_etptr_{i}, 32), {v_expr})\n"));
+                out.push_str(&format!("{indent}  _err_tail := add(_err_tail, 64)\n"));
+            }
+        } else {
+            let v_expr = emit_val(arg, env, layout, in_init);
+            out.push_str(&format!("{indent}  mstore(0x{head_abs:x}, {v_expr})\n"));
+        }
+    }
+    let size_expr = if has_runtime_dyn {
+        "add(4, _err_tail)".to_string()
+    } else {
+        format!("{}", 4 + tail_off)
+    };
+    out.push_str(&format!("{indent}  revert(0x{emit_mem_base:x}, {size_expr})\n"));
+    out.push_str(&format!("{indent}}}\n"));
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_yul_stmt(
     out: &mut String,
     indent: &str,
@@ -116,11 +232,29 @@ fn emit_yul_stmt(
     declared_locals: &mut HashSet<String>,
 ) {
     match stmt {
-        MirStmt::Require { cond, .. } => {
-            out.push_str(&format!(
-                "{indent}if iszero({}) {{ revert(0, 0) }}\n",
-                emit_val(cond, env, layout, in_init)
-            ));
+        MirStmt::Require { cond, error, .. } => {
+            if let Some(err_ref) = error {
+                out.push_str(&format!(
+                    "{indent}if iszero({}) {{\n",
+                    emit_val(cond, env, layout, in_init)
+                ));
+                emit_yul_revert_error(
+                    out,
+                    &format!("{indent}  "),
+                    mir,
+                    err_ref,
+                    env,
+                    layout,
+                    in_init,
+                    emit_mem_base,
+                );
+                out.push_str(&format!("{indent}}}\n"));
+            } else {
+                out.push_str(&format!(
+                    "{indent}if iszero({}) {{ revert(0, 0) }}\n",
+                    emit_val(cond, env, layout, in_init)
+                ));
+            }
         }
         MirStmt::Assign {
             target: MirValue::Local(name),
@@ -210,9 +344,13 @@ fn emit_yul_stmt(
                         if in_init {
                             out.push_str(&format!(
                                 "{indent}  let _rel := arg_{pname}\n\
+                                 {indent}  if or(lt(codesize(), _args_start), lt(sub(codesize(), _args_start), 32)) {{ revert(0, 0) }}\n\
+                                 {indent}  let _args_base := add(_args_start, 32)\n\
+                                 {indent}  if gt(_rel, sub(codesize(), _args_base)) {{ revert(0, 0) }}\n\
                                  {indent}  codecopy({scratch}, add(_args_start, _rel), 32)\n\
                                  {indent}  let _len := mload({scratch})\n\
-                                 {indent}  let _data_src := add(_args_start, add(_rel, 32))\n\
+                                 {indent}  let _data_src := add(_args_base, _rel)\n\
+                                 {indent}  if gt(_len, sub(codesize(), _data_src)) {{ revert(0, 0) }}\n\
                                  {indent}  switch lt(_len, 32)\n\
                                  {indent}  case 1 {{\n\
                                  {indent}    codecopy({scratch}, _data_src, 32)\n\
@@ -930,7 +1068,10 @@ fn emit_yul_fn_body(
         || func.blocks.iter().any(|bb| {
             matches!(
                 bb.terminator,
-                MirTerminator::Jump(_) | MirTerminator::Branch { .. } | MirTerminator::Revert(_)
+                MirTerminator::Jump(_)
+                    | MirTerminator::Branch { .. }
+                    | MirTerminator::Revert(_)
+                    | MirTerminator::RevertError(_)
             )
         });
 
@@ -1034,6 +1175,18 @@ fn emit_yul_fn_body(
             }
             MirTerminator::Revert(_) => {
                 out.push_str(&format!("{case_indent}revert(0, 0)\n"));
+            }
+            MirTerminator::RevertError(err_ref) => {
+                emit_yul_revert_error(
+                    out,
+                    &case_indent,
+                    mir,
+                    err_ref,
+                    env,
+                    layout,
+                    in_init,
+                    emit_mem_base,
+                );
             }
             MirTerminator::Return(val_opt) => {
                 if has_dyn_ret {
@@ -1200,6 +1353,9 @@ pub fn emit_yul_from_mir_with_options(mir: &MirModule, use_transient_guard: bool
             ));
             if has_dyn_init_params {
                 out.push_str("    let _args_start := add(dataoffset(\"runtime\"), datasize(\"runtime\"))\n");
+                out.push_str(&format!(
+                    "    if or(lt(codesize(), _args_start), lt(sub(codesize(), _args_start), {args_bytes})) {{ revert(0, 0) }}\n"
+                ));
                 out.push_str(&format!("    codecopy(0, _args_start, {args_bytes})\n"));
             } else {
                 out.push_str(&format!(
@@ -1317,7 +1473,7 @@ pub fn emit_yul_from_mir_with_options(mir: &MirModule, use_transient_guard: bool
         if let Some(auth) = &func.auth_check {
             match auth {
                 MirValue::Bool(true) => out.push_str("        // auth: anyone\n"),
-                MirValue::Caller => out.push_str("        // auth: caller\n"),
+                MirValue::Caller => out.push_str("        // auth: caller (authenticated non-zero sender)\n        if iszero(caller()) { revert(0, 0) }\n"),
                 other => out.push_str(&format!(
                     "        if iszero(caller()) {{ revert(0, 0) }}\n        if iszero(eq(caller(), {})) {{ revert(0, 0) }}\n",
                     emit_val(other, &env, &mut layout, false)
@@ -1597,12 +1753,17 @@ fn emit_binop_yul(
         MirBinOp::GtEq => format!("iszero({}({a}, {b}))", if signed { "slt" } else { "lt" }),
         MirBinOp::And => format!("and(iszero(iszero({a})), iszero(iszero({b})))"),
         MirBinOp::Or => format!("or(iszero(iszero({a})), iszero(iszero({b})))"),
+        MirBinOp::BitAnd => format!("and({a}, {b})"),
+        MirBinOp::BitOr => format!("or({a}, {b})"),
+        MirBinOp::BitXor => format!("xor({a}, {b})"),
+        // EVM Yul shl/shr take (shift, value), opposite of infix `lhs << rhs`.
+        MirBinOp::Shl => format!("shl({b}, {a})"),
+        MirBinOp::Shr => format!("shr({b}, {a})"),
     }
 }
 
 fn emit_val(val: &MirValue, env: &YulEnv<'_>, layout: &mut StorageLayout, in_init: bool) -> String {
     match val {
-        MirValue::Local(n) if n == "expr" => "1".into(),
         MirValue::Local(n) if n == "timestamp" && !env.param_names.contains(n) => "timestamp()".into(),
         MirValue::Local(n) if n == "msg_value" && !env.param_names.contains(n) => "callvalue()".into(),
         MirValue::Local(n) if env.singleton_params.contains(n) => "0".into(),
@@ -1610,8 +1771,9 @@ fn emit_val(val: &MirValue, env: &YulEnv<'_>, layout: &mut StorageLayout, in_ini
         MirValue::Field { .. } | MirValue::Index { .. } => {
             format!("sload({})", emit_target_slot_yul(val, env, layout, in_init))
         }
-        MirValue::MapLiteral(_) => "0".into(),
+        MirValue::MapLiteral(_) | MirValue::ArrayLiteral(_) => "0".into(),
         MirValue::Not(inner) => format!("iszero({})", emit_val(inner, env, layout, in_init)),
+        MirValue::BitNot(inner) => format!("not({})", emit_val(inner, env, layout, in_init)),
         MirValue::Binary { op, lhs, rhs } => {
             let signed = env.type_info.is_signed_val(env.func_name, lhs, env.rec_params)
                 || env.type_info.is_signed_val(env.func_name, rhs, env.rec_params);
@@ -1651,52 +1813,6 @@ fn emit_val(val: &MirValue, env: &YulEnv<'_>, layout: &mut StorageLayout, in_ini
     }
 }
 
-pub fn emit_yul(module: &ZirModule) -> String {
-    let mut out = String::new();
-    out.push_str("// Generated by zorkc for EVM (Yul)\n");
-    out.push_str(&format!("object \"{}\" {{\n", module.name));
-    out.push_str("  code {\n");
-    out.push_str("    datacopy(0, dataoffset(\"runtime\"), datasize(\"runtime\"))\n");
-    out.push_str("    return(0, datasize(\"runtime\"))\n");
-    out.push_str("  }\n");
-    out.push_str("  object \"runtime\" {\n");
-    out.push_str("    code {\n");
-    out.push_str("      function safeAdd(a, b) -> r {\n");
-    out.push_str("        r := add(a, b)\n");
-    out.push_str("        if lt(r, a) { revert(0, 0) }\n");
-    out.push_str("      }\n");
-    out.push_str("      function safeSub(a, b) -> r {\n");
-    out.push_str("        if gt(b, a) { revert(0, 0) }\n");
-    out.push_str("        r := sub(a, b)\n");
-    out.push_str("      }\n");
-    out.push_str("      function enterGuard() {\n");
-    out.push_str("        if sload(0) { revert(0, 0) }\n");
-    out.push_str("        sstore(0, 1)\n");
-    out.push_str("      }\n");
-    out.push_str("      function exitGuard() { sstore(0, 0) }\n");
-    out.push_str("      let selector := shr(224, calldataload(0))\n");
-    out.push_str("      switch selector\n");
-    for (idx, action) in module.actions.iter().enumerate() {
-        out.push_str(&format!(
-            "      case 0x{:08x} {{ // action {} (by {})\n",
-            0xa0000000u32 + idx as u32,
-            action.name,
-            action.auth
-        ));
-        out.push_str("        enterGuard()\n");
-        for req in &action.requires {
-            out.push_str(&format!("        // requires: {req}\n"));
-        }
-        out.push_str("        exitGuard()\n");
-        out.push_str("      }\n");
-    }
-    out.push_str("      default { revert(0, 0) }\n");
-    out.push_str("    }\n");
-    out.push_str("  }\n");
-    out.push_str("}\n");
-    out
-}
-
 pub(crate) fn when_references_non_singleton_param(
     val: &MirValue,
     rec_params: &HashMap<String, String>,
@@ -1711,7 +1827,7 @@ pub(crate) fn when_references_non_singleton_param(
             when_references_non_singleton_param(base, rec_params, singleton_params)
                 || when_references_non_singleton_param(index, rec_params, singleton_params)
         }
-        MirValue::Not(inner) => {
+        MirValue::Not(inner) | MirValue::BitNot(inner) => {
             when_references_non_singleton_param(inner, rec_params, singleton_params)
         }
         MirValue::Binary { lhs, rhs, .. } => {
@@ -1722,6 +1838,9 @@ pub(crate) fn when_references_non_singleton_param(
             when_references_non_singleton_param(k, rec_params, singleton_params)
                 || when_references_non_singleton_param(v, rec_params, singleton_params)
         }),
+        MirValue::ArrayLiteral(elems) => elems
+            .iter()
+            .any(|e| when_references_non_singleton_param(e, rec_params, singleton_params)),
         MirValue::Bool(_) | MirValue::Int(_) | MirValue::Str(_) | MirValue::Caller | MirValue::Owner => {
             false
         }
@@ -1852,20 +1971,3 @@ pub fn emit_abi_json_from_mir(mir: &MirModule) -> String {
     format!("[\n{}\n]\n", entries.join(",\n"))
 }
 
-pub fn emit_abi_json(module: &ZirModule) -> String {
-    let mut entries = Vec::new();
-    for action in &module.actions {
-        let inputs: Vec<String> = action
-            .params
-            .iter()
-            .map(|p| format!(r#"{{"name":"{}","type":"{}"}}"#, p.name, p.ty))
-            .collect();
-        entries.push(format!(
-            r#"  {{"type":"function","name":"{}","inputs":[{}],"auth":"{}"}}"#,
-            action.name,
-            inputs.join(","),
-            action.auth
-        ));
-    }
-    format!("[\n{}\n]\n", entries.join(",\n"))
-}

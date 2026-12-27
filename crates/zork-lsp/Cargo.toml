@@ -16,3 +16,5 @@ path = "src/main.rs"
 zork-diagnostics.workspace = true
 zork-syntax.workspace = true
 zork-checker.workspace = true
+zork-backend-evm.workspace = true
+zork-backend-solana.workspace = true

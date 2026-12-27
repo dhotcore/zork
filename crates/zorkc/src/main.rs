@@ -720,7 +720,7 @@ fn main() {
         }
     }
 
-    let modules_with_meta = match zork_checker::check_program_with_meta(&program) {
+    let mirs = match zork_checker::check_program(&program) {
         Ok(m) => m,
         Err(diags) => {
             for d in diags {
@@ -737,33 +737,39 @@ fn main() {
             eprintln!("warning [{}]: {} (bytes {}..{})", w.code, w.message, w.span.start, w.span.end);
         }
     }
-    let modules: Vec<_> = modules_with_meta.iter().map(|(m, _)| m).collect();
 
     match cmd {
         "check" => {
-            for m in &modules {
+            for mir in &mirs {
+                let entities = mir.metadata.records.iter().filter(|r| !r.is_resource).count();
+                let resources = mir.metadata.records.iter().filter(|r| r.is_resource).count();
+                let actions = mir.functions.iter().filter(|f| f.is_action).count();
                 println!(
                     "OK: {} (entities: {}, resources: {}, actions: {}, invariants: {})",
-                    m.name,
-                    m.entities.len(),
-                    m.resources.len(),
-                    m.actions.len(),
-                    m.invariants.len()
+                    mir.name,
+                    entities,
+                    resources,
+                    actions,
+                    mir.metadata.invariants.len()
                 );
             }
         }
         "verify" => {
-            for (m, meta) in &modules_with_meta {
-                match zork_verify::verify_module_with_meta(m, meta) {
+            for mir in &mirs {
+                match zork_verify::verify_mir_module(mir) {
                     zork_verify::VerifyOutcome::Proved => {
-                        println!("VERIFIED: {} ({} invariants proved with Z3)", m.name, m.invariants.len());
+                        println!(
+                            "VERIFIED: {} ({} invariants proved with Z3)",
+                            mir.name,
+                            mir.metadata.invariants.len()
+                        );
                     }
                     zork_verify::VerifyOutcome::Counterexample(ce) => {
-                        eprintln!("FAILED: {} counterexample:\n{}", m.name, ce);
+                        eprintln!("FAILED: {} counterexample:\n{}", mir.name, ce);
                         process::exit(1);
                     }
                     zork_verify::VerifyOutcome::Unknown(reason) => {
-                        eprintln!("UNKNOWN: {} verification inconclusive:\n{}", m.name, reason);
+                        eprintln!("UNKNOWN: {} verification inconclusive:\n{}", mir.name, reason);
                         process::exit(1);
                     }
                     zork_verify::VerifyOutcome::SolverUnavailable => {
@@ -778,11 +784,6 @@ fn main() {
             let out_dir = opts.out_dir;
             let evm_cancun = opts.evm_cancun;
             let emit_sbf = opts.emit_sbf;
-            let mirs: Vec<_> = program
-                .contracts
-                .iter()
-                .map(zork_checker::lower_mir::lower_contract_to_mir)
-                .collect();
             // Pre-validate every contract for target backends before creating output dir or
             // writing any artifact so `--target all` fails atomically without partial files.
             if target == "evm" || target == "all" {
@@ -805,9 +806,8 @@ fn main() {
                 eprintln!("error: failed to create output directory '{out_dir}': {e}");
                 process::exit(1);
             }
-            for (idx, m) in modules.iter().enumerate() {
-                let stem = m.name.to_lowercase();
-                let mir = &mirs[idx];
+            for mir in &mirs {
+                let stem = mir.name.to_lowercase();
                 if target == "evm" || target == "all" {
                     let yul = zork_backend_evm::emit_yul_from_mir_with_options(mir, evm_cancun);
                     let abi = zork_backend_evm::emit_abi_json_from_mir(mir);
@@ -962,9 +962,8 @@ mod tests {
         for c in &mut prog.contracts {
             zork_checker::merge_imported_contracts(c, &imported);
         }
-        zork_checker::check_program_with_meta(&prog).expect("check scaffolded contract");
-        let mir = zork_checker::lower_mir::lower_contract_to_mir(&prog.contracts[0]);
-        let hex = zork_backend_evm::asm::assemble_mir_to_evm_hex(&mir);
+        let mirs = zork_checker::check_program(&prog).expect("check scaffolded contract");
+        let hex = zork_backend_evm::asm::assemble_mir_to_evm_hex(&mirs[0]);
         assert!(!hex.is_empty(), "scaffolded contract should compile to EVM bytecode");
 
         let _ = fs::remove_dir_all(&tmp);

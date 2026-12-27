@@ -96,6 +96,12 @@ pub enum TokenKind {
     Star,
     Slash,
     Percent,
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

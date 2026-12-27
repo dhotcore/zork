@@ -18,6 +18,7 @@ struct LowerCtx<'a> {
     res_balance_fields: &'a HashMap<String, String>,
     helpers: &'a HashMap<String, &'a HelperDecl>,
     helper_ret_types: &'a HashMap<String, MirType>,
+    error_params: &'a HashMap<String, Vec<MirType>>,
 }
 
 #[derive(Clone)]
@@ -114,6 +115,7 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
 
     let mut consts: HashMap<String, (Expr, MirType)> = HashMap::new();
     let mut helper_ret_types: HashMap<String, MirType> = HashMap::new();
+    let mut error_params: HashMap<String, Vec<MirType>> = HashMap::new();
 
     for item in &contract.items {
         match item {
@@ -174,6 +176,15 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                         lower_type_with_enums(&f.ty, &enum_names),
                     );
                 }
+            }
+            ContractItem::Error(err) => {
+                error_params.insert(
+                    err.name.clone(),
+                    err.params
+                        .iter()
+                        .map(|p| lower_type_with_enums(&p.ty, &enum_names))
+                        .collect(),
+                );
             }
             ContractItem::Init(init) => {
                 for p in &init.params {
@@ -244,21 +255,13 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                 res_balance_fields: &res_balance_fields,
                 helpers: &helpers,
                 helper_ret_types: &helper_ret_types,
+                error_params: &error_params,
             };
             let mut scope = make_fn_scope(&init.params, &enum_names, &entity_order, &res_balance_fields);
             let mut cfg = CfgBuilder::new();
 
             for req in &init.requires {
-                let cond = lower_expr_cfg(
-                    &req.condition,
-                    &ctx,
-                    &mut scope,
-                    &mut cfg,
-                    0,
-                    None,
-                    Some(&MirType::Bool),
-                );
-                cfg.push_stmt(MirStmt::Require { cond, reason: None });
+                lower_require_clause(req, &ctx, &mut scope, &mut cfg);
             }
 
             // Lower entity field defaults for init params first, then remaining entities
@@ -344,6 +347,7 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                 res_balance_fields: &res_balance_fields,
                 helpers: &helpers,
                 helper_ret_types: &helper_ret_types,
+                error_params: &error_params,
             };
             let mut scope = make_fn_scope(&action.params, &enum_names, &entity_order, &res_balance_fields);
 
@@ -357,18 +361,21 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                     }
                 }
                 AuthClause::Anyone => MirValue::Bool(true),
-                AuthClause::Expr(e) => lower_pure_expr(e, &ctx, &scope, 0),
+                // Fail closed if an unchecked expression cannot be represented purely;
+                // `check_contract` rejects such expressions with E0224.
+                AuthClause::Expr(e) => lower_pure_expr(e, &ctx, &scope, 0)
+                    .unwrap_or(MirValue::Bool(false)),
             });
 
             let automated_interval = action
                 .automated
                 .as_ref()
-                .map(|a| lower_pure_expr(&a.interval, &ctx, &scope, 0));
+                .and_then(|a| lower_pure_expr(&a.interval, &ctx, &scope, 0).ok());
             let automated_when = action
                 .automated
                 .as_ref()
                 .and_then(|a| a.condition.as_ref())
-                .map(|c| lower_pure_expr(c, &ctx, &scope, 0));
+                .map(|c| lower_pure_expr(c, &ctx, &scope, 0).unwrap_or(MirValue::Bool(false)));
 
             let mut cfg = CfgBuilder::new();
             if let Some(auto) = &action.automated {
@@ -382,20 +389,11 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                         None,
                         Some(&MirType::Bool),
                     );
-                    cfg.push_stmt(MirStmt::Require { cond: c, reason: None });
+                    cfg.push_stmt(MirStmt::Require { cond: c, reason: None, error: None });
                 }
             }
             for req in &action.requires {
-                let c = lower_expr_cfg(
-                    &req.condition,
-                    &ctx,
-                    &mut scope,
-                    &mut cfg,
-                    0,
-                    None,
-                    Some(&MirType::Bool),
-                );
-                cfg.push_stmt(MirStmt::Require { cond: c, reason: None });
+                lower_require_clause(req, &ctx, &mut scope, &mut cfg);
             }
 
             let ret_ty = action
@@ -456,6 +454,7 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
                 res_balance_fields: &res_balance_fields,
                 helpers: &helpers,
                 helper_ret_types: &helper_ret_types,
+                error_params: &error_params,
             };
             let mut scope = make_fn_scope(&view.params, &enum_names, &entity_order, &res_balance_fields);
             let mut cfg = CfgBuilder::new();
@@ -495,6 +494,7 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
             res_balance_fields: &res_balance_fields,
             helpers: &helpers,
             helper_ret_types: &helper_ret_types,
+            error_params: &error_params,
         };
         let mut scope = FnScope {
             local_types: HashMap::new(),
@@ -538,6 +538,115 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
         }
     }
 
+    let mut meta_records = Vec::new();
+    let mut meta_invariants = Vec::new();
+    let mut meta_enums = Vec::new();
+    let mut meta_consts = Vec::new();
+    let mut meta_roles = Vec::new();
+    let mut meta_action_ensures = std::collections::BTreeMap::new();
+    let mut meta_action_auth = std::collections::BTreeMap::new();
+
+    for item in &contract.items {
+        match item {
+            ContractItem::Entity(e) => {
+                let fields = e
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let fm = crate::build_field_meta(f, &enum_names);
+                        MirField {
+                            name: f.name.clone(),
+                            ty: lower_type_with_enums(&f.ty, &enum_names),
+                            raw_ty: fm.full_ty,
+                            decimals: f.ty.decimals,
+                            default: f.default.as_ref().map(lower_ast_expr_to_mir_expr),
+                            bits: fm.bits,
+                            is_signed: fm.is_signed,
+                            array_len: fm.array_len,
+                            key_ty: fm.key_ty,
+                            val_ty: fm.val_ty,
+                        }
+                    })
+                    .collect();
+                meta_records.push(MirRecord {
+                    name: e.name.clone(),
+                    is_resource: false,
+                    fields,
+                });
+            }
+            ContractItem::Resource(r) => {
+                let fields = r
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let fm = crate::build_field_meta(f, &enum_names);
+                        MirField {
+                            name: f.name.clone(),
+                            ty: lower_type_with_enums(&f.ty, &enum_names),
+                            raw_ty: fm.full_ty,
+                            decimals: f.ty.decimals,
+                            default: f.default.as_ref().map(lower_ast_expr_to_mir_expr),
+                            bits: fm.bits,
+                            is_signed: fm.is_signed,
+                            array_len: fm.array_len,
+                            key_ty: fm.key_ty,
+                            val_ty: fm.val_ty,
+                        }
+                    })
+                    .collect();
+                meta_records.push(MirRecord {
+                    name: r.name.clone(),
+                    is_resource: true,
+                    fields,
+                });
+            }
+            ContractItem::Invariant(inv) => {
+                meta_invariants.push(MirInvariant {
+                    name: inv.name.clone(),
+                    condition: lower_ast_expr_to_mir_expr(&inv.condition),
+                });
+            }
+            ContractItem::Enum(en) => {
+                meta_enums.push(MirEnum {
+                    name: en.name.clone(),
+                    variants: en.variants.clone(),
+                });
+            }
+            ContractItem::Const(c) => {
+                meta_consts.push(MirConst {
+                    name: c.name.clone(),
+                    ty: lower_type_with_enums(&c.ty, &enum_names),
+                    raw_ty: crate::fmt_type_expr(&c.ty),
+                    value: lower_ast_expr_to_mir_expr(&c.value),
+                });
+            }
+            ContractItem::Role(r) => {
+                meta_roles.push(MirRole {
+                    name: r.name.clone(),
+                    target: lower_ast_expr_to_mir_expr(&r.target),
+                });
+            }
+            ContractItem::Action(a) => {
+                if !a.ensures.is_empty() {
+                    meta_action_ensures.insert(
+                        a.name.clone(),
+                        a.ensures.iter().map(lower_ast_expr_to_mir_expr).collect(),
+                    );
+                }
+                if let Some(auth) = &a.by {
+                    let auth_str = match auth {
+                        AuthClause::Anyone => "anyone".to_string(),
+                        AuthClause::Owner => "owner".to_string(),
+                        AuthClause::Caller => "caller".to_string(),
+                        AuthClause::Expr(e) => crate::fmt_expr(e),
+                    };
+                    meta_action_auth.insert(a.name.clone(), auth_str);
+                }
+            }
+            _ => {}
+        }
+    }
+
     MirModule {
         name: contract.name.clone(),
         version: contract.version.unwrap_or(1),
@@ -547,6 +656,126 @@ pub fn lower_contract_to_mir(contract: &Contract) -> MirModule {
         record_seeds,
         init: init_fn,
         functions,
+        metadata: MirMetadata {
+            upgradeable: contract.upgradeable.as_ref().map(crate::fmt_expr),
+            implements: contract.implements.clone(),
+            records: meta_records,
+            invariants: meta_invariants,
+            enums: meta_enums,
+            consts: meta_consts,
+            roles: meta_roles,
+            action_ensures: meta_action_ensures,
+            action_auth: meta_action_auth,
+        },
+    }
+}
+
+fn lower_ast_expr_to_mir_expr(expr: &Expr) -> MirExpr {
+    match expr {
+        Expr::Ident(name, _) => MirExpr::Ident(name.clone()),
+        Expr::Caller(_) => MirExpr::Ident("caller".to_string()),
+        Expr::Owner(_) => MirExpr::Ident("owner".to_string()),
+        Expr::Int(raw, _) => {
+            let (digits, _) = split_int_suffix(raw);
+            let (neg, mag) = match digits.strip_prefix('-') {
+                Some(rest) => (true, rest),
+                None => (false, digits),
+            };
+            let normalized = hex_to_decimal_string(mag).unwrap_or_else(|| mag.replace('_', ""));
+            if neg {
+                MirExpr::Unary {
+                    op: MirUnaryOp::Neg,
+                    expr: Box::new(MirExpr::Int(normalized)),
+                }
+            } else {
+                MirExpr::Int(normalized)
+            }
+        }
+        Expr::Decimal(d, _) => MirExpr::Decimal(d.clone()),
+        Expr::Str(s, _) => MirExpr::Str(s.clone()),
+        Expr::Bool(b, _) => MirExpr::Bool(*b),
+        Expr::Hex(raw, _) => {
+            let (digits, _) = split_int_suffix(raw);
+            let (neg, mag) = match digits.strip_prefix('-') {
+                Some(rest) => (true, rest),
+                None => (false, digits),
+            };
+            let normalized = hex_to_decimal_string(mag).unwrap_or_else(|| mag.replace('_', ""));
+            if neg {
+                MirExpr::Unary {
+                    op: MirUnaryOp::Neg,
+                    expr: Box::new(MirExpr::Int(normalized)),
+                }
+            } else {
+                MirExpr::Int(normalized)
+            }
+        }
+        Expr::FieldAccess { base, field, .. } => MirExpr::FieldAccess {
+            base: Box::new(lower_ast_expr_to_mir_expr(base)),
+            field: field.clone(),
+        },
+        Expr::Index { base, index, .. } => MirExpr::Index {
+            base: Box::new(lower_ast_expr_to_mir_expr(base)),
+            index: Box::new(lower_ast_expr_to_mir_expr(index)),
+        },
+        Expr::Binary {
+            op, left, right, ..
+        } => MirExpr::Binary {
+            op: match op {
+                BinOp::Add => MirBinOp::Add,
+                BinOp::Sub => MirBinOp::Sub,
+                BinOp::Mul => MirBinOp::Mul,
+                BinOp::Div => MirBinOp::Div,
+                BinOp::Rem => MirBinOp::Rem,
+                BinOp::Eq => MirBinOp::Eq,
+                BinOp::NotEq => MirBinOp::NotEq,
+                BinOp::Lt => MirBinOp::Lt,
+                BinOp::LtEq => MirBinOp::LtEq,
+                BinOp::Gt => MirBinOp::Gt,
+                BinOp::GtEq => MirBinOp::GtEq,
+                BinOp::And => MirBinOp::And,
+                BinOp::Or => MirBinOp::Or,
+                BinOp::BitAnd => MirBinOp::BitAnd,
+                BinOp::BitOr => MirBinOp::BitOr,
+                BinOp::BitXor => MirBinOp::BitXor,
+                BinOp::Shl => MirBinOp::Shl,
+                BinOp::Shr => MirBinOp::Shr,
+            },
+            left: Box::new(lower_ast_expr_to_mir_expr(left)),
+            right: Box::new(lower_ast_expr_to_mir_expr(right)),
+        },
+        Expr::Not(inner, _) => MirExpr::Unary {
+            op: MirUnaryOp::Not,
+            expr: Box::new(lower_ast_expr_to_mir_expr(inner)),
+        },
+        Expr::BitNot(inner, _) => MirExpr::Unary {
+            op: MirUnaryOp::BitNot,
+            expr: Box::new(lower_ast_expr_to_mir_expr(inner)),
+        },
+        Expr::Old(inner, _) => MirExpr::Old(Box::new(lower_ast_expr_to_mir_expr(inner))),
+        Expr::Call { name, args, .. } => {
+            if name == "old" && args.len() == 1 {
+                MirExpr::Old(Box::new(lower_ast_expr_to_mir_expr(&args[0])))
+            } else {
+                MirExpr::Call {
+                    name: name.clone(),
+                    args: args.iter().map(lower_ast_expr_to_mir_expr).collect(),
+                }
+            }
+        }
+        Expr::DictLiteral { entries, .. } => MirExpr::DictLiteral(
+            entries
+                .iter()
+                .map(|(k, v)| (lower_ast_expr_to_mir_expr(k), lower_ast_expr_to_mir_expr(v)))
+                .collect(),
+        ),
+        Expr::ArrayLiteral { elements, .. } => MirExpr::DictLiteral(
+            elements
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (MirExpr::Int(i.to_string()), lower_ast_expr_to_mir_expr(v)))
+                .collect(),
+        ),
     }
 }
 
@@ -691,7 +920,18 @@ fn lower_type_with_enums(ty: &TypeExpr, enum_names: &HashSet<String>) -> MirType
 }
 
 fn push_assign_cfg(cfg: &mut CfgBuilder, target: MirValue, value: MirValue) {
-    if let MirValue::MapLiteral(entries) = value {
+    if let MirValue::ArrayLiteral(elems) = value {
+        for (idx, elem) in elems.into_iter().enumerate() {
+            push_assign_cfg(
+                cfg,
+                MirValue::Index {
+                    base: Box::new(target.clone()),
+                    index: Box::new(MirValue::Int(idx.to_string())),
+                },
+                elem,
+            );
+        }
+    } else if let MirValue::MapLiteral(entries) = value {
         for (k, v) in entries {
             push_assign_cfg(
                 cfg,
@@ -846,6 +1086,17 @@ fn infer_value_mir_type(val: &MirValue, ctx: &LowerCtx<'_>, scope: &FnScope) -> 
                 None
             }
         }
+        MirValue::BitNot(inner) => infer_value_mir_type(inner, ctx, scope),
+        MirValue::ArrayLiteral(elements) => {
+            let elem = elements
+                .first()
+                .and_then(|e| infer_value_mir_type(e, ctx, scope))
+                .unwrap_or(MirType::Uint(256));
+            Some(MirType::Array {
+                elem: Box::new(elem),
+                len: elements.len() as u64,
+            })
+        }
         _ => None,
     }
 }
@@ -909,7 +1160,16 @@ fn infer_expr_mir_type(expr: &Expr, ctx: &LowerCtx<'_>, scope: &FnScope) -> Opti
             | BinOp::GtEq
             | BinOp::And
             | BinOp::Or => Some(MirType::Bool),
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Rem
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Shl
+            | BinOp::Shr => {
                 if matches!(op, BinOp::Sub) && matches!(left.as_ref(), Expr::Int(v, _) if v == "0") {
                     if let Some(rt) = infer_expr_mir_type(right, ctx, scope) {
                         return Some(to_signed_if_unsigned(rt));
@@ -921,6 +1181,17 @@ fn infer_expr_mir_type(expr: &Expr, ctx: &LowerCtx<'_>, scope: &FnScope) -> Opti
                 combine_numeric_types(lt, rt)
             }
         },
+        Expr::BitNot(inner, _) => infer_expr_mir_type(inner, ctx, scope),
+        Expr::ArrayLiteral { elements, .. } => {
+            let elem = elements
+                .first()
+                .and_then(|e| infer_expr_mir_type(e, ctx, scope))
+                .unwrap_or(MirType::Uint(256));
+            Some(MirType::Array {
+                elem: Box::new(elem),
+                len: elements.len() as u64,
+            })
+        }
         _ => None,
     }
 }
@@ -948,11 +1219,67 @@ fn combine_numeric_types(lt: Option<MirType>, rt: Option<MirType>) -> Option<Mir
     }
 }
 
-fn lower_pure_expr(expr: &Expr, ctx: &LowerCtx<'_>, scope: &FnScope, depth: usize) -> MirValue {
+pub(crate) fn validate_pure_clause_expr(expr: &Expr) -> Result<(), String> {
+    match expr {
+        Expr::Ident(..)
+        | Expr::Caller(_)
+        | Expr::Owner(_)
+        | Expr::Bool(..)
+        | Expr::Int(..)
+        | Expr::Decimal(..)
+        | Expr::Hex(..)
+        | Expr::Str(..) => Ok(()),
+        Expr::FieldAccess { base, .. } => {
+            match base.as_ref() {
+                Expr::Ident(..) | Expr::FieldAccess { .. } => validate_pure_clause_expr(base),
+                other => Err(format!(
+                    "unsupported field-access base `{}` in pure clause",
+                    crate::fmt_expr(other)
+                )),
+            }
+        }
+        Expr::Index { base, index, .. } => {
+            validate_pure_clause_expr(base)?;
+            validate_pure_clause_expr(index)
+        }
+        Expr::DictLiteral { entries, .. } => {
+            for (k, v) in entries {
+                validate_pure_clause_expr(k)?;
+                validate_pure_clause_expr(v)?;
+            }
+            Ok(())
+        }
+        Expr::ArrayLiteral { elements, .. } => {
+            for e in elements {
+                validate_pure_clause_expr(e)?;
+            }
+            Ok(())
+        }
+        Expr::BitNot(inner, _) => validate_pure_clause_expr(inner),
+        Expr::Not(inner, _) => validate_pure_clause_expr(inner),
+        Expr::Binary { left, right, .. } => {
+            validate_pure_clause_expr(left)?;
+            validate_pure_clause_expr(right)
+        }
+        Expr::Call { name, .. } => Err(format!(
+            "call `{name}(...)` is not supported in `by` / `automated` pure clauses; move it into `requires`"
+        )),
+        Expr::Old(..) => Err(
+            "`old(...)` is not supported in `by` / `automated` pure clauses".to_string(),
+        ),
+    }
+}
+
+fn lower_pure_expr(
+    expr: &Expr,
+    ctx: &LowerCtx<'_>,
+    scope: &FnScope,
+    depth: usize,
+) -> Result<MirValue, String> {
     match expr {
         Expr::Ident(n, _) => {
             if let Some(v) = scope.subst.get(n) {
-                return v.clone();
+                return Ok(v.clone());
             }
             if !scope.shadowed.contains(n) && depth < MAX_CONST_DEPTH {
                 if let Some((ce, _)) = ctx.consts.get(n) {
@@ -962,83 +1289,101 @@ fn lower_pure_expr(expr: &Expr, ctx: &LowerCtx<'_>, scope: &FnScope, depth: usiz
                     return lower_pure_expr(re, ctx, scope, depth + 1);
                 }
             }
-            MirValue::Local(n.clone())
+            Ok(MirValue::Local(n.clone()))
         }
-        Expr::Caller(_) => MirValue::Caller,
+        Expr::Caller(_) => Ok(MirValue::Caller),
         Expr::Owner(_) => {
             if ctx.has_owner_param {
-                MirValue::Local("owner".to_string())
+                Ok(MirValue::Local("owner".to_string()))
             } else {
-                MirValue::Owner
+                Ok(MirValue::Owner)
             }
         }
-        Expr::Bool(b, _) => MirValue::Bool(*b),
-        Expr::Int(v, _) | Expr::Decimal(v, _) | Expr::Hex(v, _) => MirValue::Int(v.clone()),
-        Expr::Str(s, _) => MirValue::Str(s.clone()),
+        Expr::Bool(b, _) => Ok(MirValue::Bool(*b)),
+        Expr::Int(v, _) | Expr::Decimal(v, _) | Expr::Hex(v, _) => Ok(MirValue::Int(v.clone())),
+        Expr::Str(s, _) => Ok(MirValue::Str(s.clone())),
         Expr::FieldAccess { base, field, .. } => {
             if let Expr::Ident(ename, _) = base.as_ref() {
                 if !scope.shadowed.contains(ename) {
                     if let Some(variants) = ctx.enums.get(ename) {
                         if let Some(&idx) = variants.get(field) {
-                            return MirValue::Int(idx.to_string());
+                            return Ok(MirValue::Int(idx.to_string()));
                         }
                     }
                 }
             }
-            let lowered_base = lower_pure_expr(base, ctx, scope, depth);
+            let lowered_base = lower_pure_expr(base, ctx, scope, depth)?;
             let base_name = match lowered_base {
                 MirValue::Local(n) => n,
                 MirValue::Field { base: b, field: f } => format!("{b}.{f}"),
-                _ => "expr".to_string(),
+                other => {
+                    return Err(format!(
+                        "unsupported field-access base `{other:?}` in pure expression"
+                    ));
+                }
             };
-            MirValue::Field {
+            Ok(MirValue::Field {
                 base: base_name,
                 field: field.clone(),
-            }
+            })
         }
-        Expr::Index { base, index, .. } => MirValue::Index {
-            base: Box::new(lower_pure_expr(base, ctx, scope, depth)),
-            index: Box::new(lower_pure_expr(index, ctx, scope, depth)),
-        },
-        Expr::DictLiteral { entries, .. } => MirValue::MapLiteral(
-            entries
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        lower_pure_expr(k, ctx, scope, depth),
-                        lower_pure_expr(v, ctx, scope, depth),
-                    )
-                })
-                .collect(),
-        ),
-        Expr::Not(inner, _) => MirValue::Not(Box::new(lower_pure_expr(inner, ctx, scope, depth))),
+        Expr::Index { base, index, .. } => Ok(MirValue::Index {
+            base: Box::new(lower_pure_expr(base, ctx, scope, depth)?),
+            index: Box::new(lower_pure_expr(index, ctx, scope, depth)?),
+        }),
+        Expr::DictLiteral { entries, .. } => {
+            let mut pairs = Vec::with_capacity(entries.len());
+            for (k, v) in entries {
+                pairs.push((
+                    lower_pure_expr(k, ctx, scope, depth)?,
+                    lower_pure_expr(v, ctx, scope, depth)?,
+                ));
+            }
+            Ok(MirValue::MapLiteral(pairs))
+        }
+        Expr::Not(inner, _) => Ok(MirValue::Not(Box::new(lower_pure_expr(
+            inner, ctx, scope, depth,
+        )?))),
+        Expr::BitNot(inner, _) => Ok(MirValue::BitNot(Box::new(lower_pure_expr(
+            inner, ctx, scope, depth,
+        )?))),
+        Expr::ArrayLiteral { elements, .. } => {
+            let mut elems = Vec::with_capacity(elements.len());
+            for e in elements {
+                elems.push(lower_pure_expr(e, ctx, scope, depth)?);
+            }
+            Ok(MirValue::ArrayLiteral(elems))
+        }
         Expr::Binary { op: BinOp::Sub, left, right, .. }
             if matches!(left.as_ref(), Expr::Int(v, _) if v == "0") =>
         {
-            let rv = lower_pure_expr(right, ctx, scope, depth);
+            let rv = lower_pure_expr(right, ctx, scope, depth)?;
             if let MirValue::Int(v) = rv {
                 let (digits, suffix) = zork_ir::mir::split_int_suffix(&v);
                 if digits == "0" {
-                    MirValue::Int(suffix.map_or_else(|| "0".to_string(), |suf| format!("0{suf}")))
+                    Ok(MirValue::Int(suffix.map_or_else(|| "0".to_string(), |suf| format!("0{suf}"))))
                 } else if let Some(rest) = v.strip_prefix('-') {
-                    MirValue::Int(rest.to_string())
+                    Ok(MirValue::Int(rest.to_string()))
                 } else {
-                    MirValue::Int(format!("-{v}"))
+                    Ok(MirValue::Int(format!("-{v}")))
                 }
             } else {
-                MirValue::Binary {
+                Ok(MirValue::Binary {
                     op: MirBinOp::Sub,
                     lhs: Box::new(MirValue::Int("0".to_string())),
                     rhs: Box::new(rv),
-                }
+                })
             }
         }
-        Expr::Binary { op, left, right, .. } => MirValue::Binary {
+        Expr::Binary { op, left, right, .. } => Ok(MirValue::Binary {
             op: lower_binop(op),
-            lhs: Box::new(lower_pure_expr(left, ctx, scope, depth)),
-            rhs: Box::new(lower_pure_expr(right, ctx, scope, depth)),
-        },
-        _ => MirValue::Local("expr".to_string()),
+            lhs: Box::new(lower_pure_expr(left, ctx, scope, depth)?),
+            rhs: Box::new(lower_pure_expr(right, ctx, scope, depth)?),
+        }),
+        Expr::Call { name, .. } => Err(format!(
+            "call `{name}(...)` is not supported in pure expression"
+        )),
+        Expr::Old(..) => Err("`old(...)` is not supported in pure expression".to_string()),
     }
 }
 
@@ -1149,6 +1494,15 @@ fn lower_expr_cfg(
                 })
                 .collect(),
         ),
+        Expr::ArrayLiteral { elements, .. } => MirValue::ArrayLiteral(
+            elements
+                .iter()
+                .map(|e| lower_expr_cfg(e, ctx, scope, cfg, depth, None, None))
+                .collect(),
+        ),
+        Expr::BitNot(inner, _) => {
+            MirValue::BitNot(Box::new(lower_expr_cfg(inner, ctx, scope, cfg, depth, None, None)))
+        }
         Expr::Binary { op: BinOp::Sub, left, right, .. }
             if matches!(left.as_ref(), Expr::Int(v, _) if v == "0") =>
         {
@@ -1226,10 +1580,13 @@ fn lower_expr_cfg(
             MirValue::Local(dst)
         }
         Expr::Call { name, args, value, .. } => {
-            if depth < MAX_INLINE_DEPTH {
-                if let Some(helper) = ctx.helpers.get(name).copied() {
+            if let Some(helper) = ctx.helpers.get(name).copied() {
+                if value.is_none() && depth < MAX_INLINE_DEPTH {
                     return inline_helper_call(helper, args, ctx, scope, cfg, depth, dst_hint);
                 }
+                // `check_contract` rejects helper calls with `value` (E0225) or
+                // exceeding `MAX_INLINE_DEPTH` (E0226); never fall through to ExternalCall.
+                return MirValue::Int("0".to_string());
             }
             let lowered_args = args
                 .iter()
@@ -1386,7 +1743,7 @@ fn inline_helper_call(
             depth + 1,
             &[],
             helper_ret_ty.as_ref(),
-            Some((&ret_var, exit_bb)),
+            Some((&ret_var, exit_bb, id)),
         );
     }
     if !cfg.terminated {
@@ -1394,6 +1751,116 @@ fn inline_helper_call(
     }
     cfg.switch_to(exit_bb);
     MirValue::Local(ret_var)
+}
+
+fn is_trivial_error_arg(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(..)
+        | Expr::Caller(..)
+        | Expr::Owner(..)
+        | Expr::Int(..)
+        | Expr::Decimal(..)
+        | Expr::Str(..)
+        | Expr::Bool(..)
+        | Expr::Hex(..) => true,
+        Expr::FieldAccess { base, .. } => is_trivial_error_arg(base),
+        _ => false,
+    }
+}
+
+fn lower_require_clause(
+    req: &RequireClause,
+    ctx: &LowerCtx<'_>,
+    scope: &mut FnScope,
+    cfg: &mut CfgBuilder,
+) {
+    let cond = lower_expr_cfg(
+        &req.condition,
+        ctx,
+        scope,
+        cfg,
+        0,
+        None,
+        Some(&MirType::Bool),
+    );
+    let Some(err_expr) = &req.error else {
+        cfg.push_stmt(MirStmt::Require {
+            cond,
+            reason: None,
+            error: None,
+        });
+        return;
+    };
+    let is_lazy = matches!(
+        err_expr,
+        Expr::Call { name, args, .. }
+            if ctx.error_params.contains_key(name)
+                && args.iter().any(|a| !is_trivial_error_arg(a))
+    );
+    if !is_lazy {
+        let (reason, error) = lower_error_expr(err_expr, ctx, scope, cfg, 0);
+        cfg.push_stmt(MirStmt::Require {
+            cond,
+            reason,
+            error,
+        });
+        return;
+    }
+    let then_bb = cfg.alloc_block();
+    let else_bb = cfg.alloc_block();
+    cfg.terminate(MirTerminator::Branch {
+        cond,
+        then_bb,
+        else_bb,
+    });
+    cfg.switch_to(else_bb);
+    let mut else_scope = scope.clone();
+    let (reason, error) = lower_error_expr(err_expr, ctx, &mut else_scope, cfg, 0);
+    if let Some(err) = error {
+        cfg.terminate(MirTerminator::RevertError(err));
+    } else {
+        cfg.terminate(MirTerminator::Revert(reason.unwrap_or_default()));
+    }
+    cfg.switch_to(then_bb);
+}
+
+fn lower_error_expr(
+    expr: &Expr,
+    ctx: &LowerCtx<'_>,
+    scope: &mut FnScope,
+    cfg: &mut CfgBuilder,
+    depth: usize,
+) -> (Option<String>, Option<MirErrorRef>) {
+    match expr {
+        Expr::Str(s, _) => (Some(s.clone()), None),
+        Expr::Ident(name, _) if ctx.error_params.contains_key(name) => (
+            Some(name.clone()),
+            Some(MirErrorRef {
+                name: name.clone(),
+                args: Vec::new(),
+            }),
+        ),
+        Expr::Call { name, args, .. } if ctx.error_params.contains_key(name) => {
+            let param_tys = ctx
+                .error_params
+                .get(name)
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let lowered_args: Vec<MirValue> = args
+                .iter()
+                .enumerate()
+                .map(|(i, a)| lower_expr_cfg(a, ctx, scope, cfg, depth, None, param_tys.get(i)))
+                .collect();
+            (
+                Some(name.clone()),
+                Some(MirErrorRef {
+                    name: name.clone(),
+                    args: lowered_args,
+                }),
+            )
+        }
+        other => (Some(crate::fmt_expr(other)), None),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1405,7 +1872,7 @@ fn lower_stmt_cfg(
     depth: usize,
     action_emits: &[EmitClause],
     ret_ty: Option<&MirType>,
-    inline_exit: Option<(&str, usize)>,
+    inline_exit: Option<(&str, usize, usize)>,
 ) {
     if cfg.terminated {
         return;
@@ -1413,10 +1880,8 @@ fn lower_stmt_cfg(
     match stmt {
         Stmt::Let { name, value, .. } => {
             let inferred = infer_expr_mir_type(value, ctx, scope);
-            let target_name = if inline_exit.is_some() {
-                let renamed = format!("__tmp_h{}_{name}", cfg.inline_counter);
-                scope.subst.insert(name.clone(), MirValue::Local(renamed.clone()));
-                renamed
+            let target_name = if let Some((_, _, inline_id)) = inline_exit {
+                format!("__tmp_h{inline_id}_{name}")
             } else {
                 name.clone()
             };
@@ -1436,9 +1901,14 @@ fn lower_stmt_cfg(
                 if let MirType::Record(ref r) = ty {
                     scope.record_vars.insert(target_name.clone(), r.clone());
                 }
-                scope.local_types.insert(target_name, ty);
+                scope.local_types.insert(target_name.clone(), ty);
             }
             scope.shadowed.insert(name.clone());
+            if inline_exit.is_some() {
+                scope
+                    .subst
+                    .insert(name.clone(), MirValue::Local(target_name));
+            }
         }
         Stmt::Assign { target, value, .. } => {
             let target_ty = infer_expr_mir_type(target, ctx, scope);
@@ -1446,6 +1916,102 @@ fn lower_stmt_cfg(
             let expected = target_ty.or_else(|| infer_value_mir_type(&t, ctx, scope));
             let v = lower_expr_cfg(value, ctx, scope, cfg, depth, None, expected.as_ref());
             push_assign_cfg(cfg, t, v);
+        }
+        Stmt::Match { subject, arms, .. } => {
+            let subj_ty = infer_expr_mir_type(subject, ctx, scope);
+            let subj_val = lower_expr_cfg(subject, ctx, scope, cfg, depth, None, subj_ty.as_ref());
+            let subj_local = cfg.fresh_tmp();
+            cfg.push_stmt(MirStmt::Assign {
+                target: MirValue::Local(subj_local.clone()),
+                value: subj_val,
+            });
+            if let Some(ty) = subj_ty {
+                scope.local_types.insert(subj_local.clone(), ty);
+            }
+            let merge_bb = cfg.alloc_block();
+            let mut all_terminated = true;
+            let mut has_wildcard = false;
+            for arm in arms {
+                if cfg.terminated {
+                    break;
+                }
+                match &arm.pattern {
+                    MatchPattern::Wildcard(_) => {
+                        has_wildcard = true;
+                        let mut arm_scope = scope.clone();
+                        for s in &arm.body {
+                            lower_stmt_cfg(
+                                s,
+                                ctx,
+                                &mut arm_scope,
+                                cfg,
+                                depth,
+                                action_emits,
+                                ret_ty,
+                                inline_exit,
+                            );
+                        }
+                        if !cfg.terminated {
+                            all_terminated = false;
+                            cfg.terminate(MirTerminator::Jump(merge_bb));
+                        }
+                        break;
+                    }
+                    other => {
+                        let pat_val = match other {
+                            MatchPattern::Int(v, _) => MirValue::Int(v.clone()),
+                            MatchPattern::Bool(b, _) => MirValue::Bool(*b),
+                            MatchPattern::Variant { enum_name, variant, .. } => {
+                                let idx = ctx
+                                    .enums
+                                    .get(enum_name)
+                                    .and_then(|m| m.get(variant))
+                                    .copied()
+                                    .unwrap_or(0);
+                                MirValue::Int(idx.to_string())
+                            }
+                            MatchPattern::Wildcard(_) => unreachable!(),
+                        };
+                        let arm_bb = cfg.alloc_block();
+                        let next_bb = cfg.alloc_block();
+                        cfg.terminate(MirTerminator::Branch {
+                            cond: MirValue::Binary {
+                                op: MirBinOp::Eq,
+                                lhs: Box::new(MirValue::Local(subj_local.clone())),
+                                rhs: Box::new(pat_val),
+                            },
+                            then_bb: arm_bb,
+                            else_bb: next_bb,
+                        });
+                        cfg.switch_to(arm_bb);
+                        let mut arm_scope = scope.clone();
+                        for s in &arm.body {
+                            lower_stmt_cfg(
+                                s,
+                                ctx,
+                                &mut arm_scope,
+                                cfg,
+                                depth,
+                                action_emits,
+                                ret_ty,
+                                inline_exit,
+                            );
+                        }
+                        if !cfg.terminated {
+                            all_terminated = false;
+                            cfg.terminate(MirTerminator::Jump(merge_bb));
+                        }
+                        cfg.switch_to(next_bb);
+                    }
+                }
+            }
+            if !has_wildcard && !cfg.terminated {
+                all_terminated = false;
+                cfg.terminate(MirTerminator::Jump(merge_bb));
+            }
+            if !all_terminated || !has_wildcard {
+                cfg.switch_to(merge_bb);
+            }
         }
         Stmt::Transfer { amount, from, to, .. } => {
             let from_v = lower_resource_target(from, ctx, scope, cfg, depth);
@@ -1500,6 +2066,14 @@ fn lower_stmt_cfg(
             cfg.push_stmt(MirStmt::Destroy { target: t });
         }
         Stmt::Call { target, args, value, .. } => {
+            if let Some(helper) = ctx.helpers.get(target).copied() {
+                if value.is_none() && depth < MAX_INLINE_DEPTH {
+                    let _ = inline_helper_call(helper, args, ctx, scope, cfg, depth, None);
+                }
+                // `check_contract` rejects helper calls with `value` (E0225) or
+                // exceeding `MAX_INLINE_DEPTH` (E0226); never fall through to ExternalCall.
+                return;
+            }
             let lowered_args = args
                 .iter()
                 .map(|a| lower_expr_cfg(a, ctx, scope, cfg, depth, None, None))
@@ -1515,17 +2089,18 @@ fn lower_stmt_cfg(
             });
         }
         Stmt::Fail { reason, .. } => {
-            let reason_str = match reason {
-                Expr::Str(s, _) => s.clone(),
-                other => crate::fmt_expr(other),
-            };
-            cfg.terminate(MirTerminator::Revert(reason_str));
+            let (reason_str, err_ref) = lower_error_expr(reason, ctx, scope, cfg, depth);
+            if let Some(err) = err_ref {
+                cfg.terminate(MirTerminator::RevertError(err));
+            } else {
+                cfg.terminate(MirTerminator::Revert(reason_str.unwrap_or_default()));
+            }
         }
         Stmt::Return { value, .. } => {
             let val = value
                 .as_ref()
                 .map(|v| lower_expr_cfg(v, ctx, scope, cfg, depth, None, ret_ty));
-            if let Some((ret_var, exit_bb)) = inline_exit {
+            if let Some((ret_var, exit_bb, _)) = inline_exit {
                 if let Some(rv) = val {
                     push_assign_cfg(cfg, MirValue::Local(ret_var.to_string()), rv);
                 }
@@ -1735,5 +2310,10 @@ fn lower_binop(op: &BinOp) -> MirBinOp {
         BinOp::GtEq => MirBinOp::GtEq,
         BinOp::And => MirBinOp::And,
         BinOp::Or => MirBinOp::Or,
+        BinOp::BitAnd => MirBinOp::BitAnd,
+        BinOp::BitOr => MirBinOp::BitOr,
+        BinOp::BitXor => MirBinOp::BitXor,
+        BinOp::Shl => MirBinOp::Shl,
+        BinOp::Shr => MirBinOp::Shr,
     }
 }

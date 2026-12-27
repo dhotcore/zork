@@ -239,6 +239,11 @@ pub enum Stmt {
         else_body: Vec<Stmt>,
         span: Span,
     },
+    Match {
+        subject: Expr,
+        arms: Vec<MatchArm>,
+        span: Span,
+    },
     For {
         var: String,
         iter: Expr,
@@ -305,6 +310,30 @@ pub enum BinOp {
     GtEq,
     And,
     Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchArm {
+    pub pattern: MatchPattern,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MatchPattern {
+    Wildcard(Span),
+    Int(String, Span),
+    Bool(bool, Span),
+    Variant {
+        enum_name: String,
+        variant: String,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +363,7 @@ pub enum Expr {
         span: Span,
     },
     Not(Box<Expr>, Span),
+    BitNot(Box<Expr>, Span),
     Old(Box<Expr>, Span),
     Call {
         name: String,
@@ -343,6 +373,10 @@ pub enum Expr {
     },
     DictLiteral {
         entries: Vec<(Expr, Expr)>,
+        span: Span,
+    },
+    ArrayLiteral {
+        elements: Vec<Expr>,
         span: Span,
     },
 }
@@ -362,9 +396,11 @@ impl Expr {
             | Expr::Index { span: s, .. }
             | Expr::Binary { span: s, .. }
             | Expr::Not(_, s)
+            | Expr::BitNot(_, s)
             | Expr::Old(_, s)
             | Expr::Call { span: s, .. }
-            | Expr::DictLiteral { span: s, .. } => *s,
+            | Expr::DictLiteral { span: s, .. }
+            | Expr::ArrayLiteral { span: s, .. } => *s,
         }
     }
 }

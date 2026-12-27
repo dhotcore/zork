@@ -6,12 +6,14 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use zork_ir::mir::{MirBinOp, MirFunction, MirModule, MirStmt, MirTerminator, MirType, MirValue};
+use zork_ir::mir::{
+    MirBinOp, MirErrorRef, MirFunction, MirModule, MirStmt, MirTerminator, MirType, MirValue,
+};
 
 use crate::abi::{
-    abi_encode_dynamic_words, abi_type_name, event_signature, event_topic, function_selector,
-    is_dynamic_abi_type, is_singleton_param, keccak256, parse_int_256_be, resolve_external_call,
-    ModuleTypeInfo, StorageLayout, OWNER_SLOT, REENTRANCY_GUARD_SLOT,
+    abi_encode_dynamic_words, abi_type_name, error_selector, event_signature, event_topic,
+    function_selector, is_dynamic_abi_type, is_singleton_param, keccak256, parse_int_256_be,
+    resolve_external_call, ModuleTypeInfo, StorageLayout, OWNER_SLOT, REENTRANCY_GUARD_SLOT,
 };
 
 /// Latest EVM opcode subset (includes Shanghai `PUSH0` and Cancun `TLOAD`/`TSTORE`/`MCOPY`).
@@ -716,6 +718,18 @@ fn emit_binop_ops(
             ops.push(Op::IsZero);
             ops.push(Op::Or);
         }
+        MirBinOp::BitAnd => ops.push(Op::And),
+        MirBinOp::BitOr => ops.push(Op::Or),
+        MirBinOp::BitXor => ops.push(Op::Xor),
+        // Stack top is [..., rhs, lhs]; EVM SHL/SHR pop (shift, value), so swap first.
+        MirBinOp::Shl => {
+            ops.push(Op::Swap1);
+            ops.push(Op::Shl);
+        }
+        MirBinOp::Shr => {
+            ops.push(Op::Swap1);
+            ops.push(Op::Shr);
+        }
     }
 }
 
@@ -735,7 +749,6 @@ fn emit_val_ops(
             ops.push(push_u64(OWNER_SLOT));
             ops.push(Op::SLoad);
         }
-        MirValue::Local(n) if n == "expr" => ops.push(Op::Push1(1)),
         MirValue::Local(n) if n == "timestamp" && !env.param_offsets.contains_key(n) => {
             ops.push(Op::Timestamp);
         }
@@ -769,10 +782,14 @@ fn emit_val_ops(
             emit_target_slot_ops(val, env, layout, ops);
             ops.push(Op::SLoad);
         }
-        MirValue::MapLiteral(_) => ops.push(Op::Push0),
+        MirValue::MapLiteral(_) | MirValue::ArrayLiteral(_) => ops.push(Op::Push0),
         MirValue::Not(inner) => {
             emit_val_ops(inner, env, layout, ops);
             ops.push(Op::IsZero);
+        }
+        MirValue::BitNot(inner) => {
+            emit_val_ops(inner, env, layout, ops);
+            ops.push(Op::Not);
         }
         MirValue::Binary { op, lhs, rhs } => {
             let signed = env.type_info.is_signed_val(env.func_name, lhs, env.rec_params)
@@ -900,7 +917,12 @@ fn count_local_uses_in_val(val: &MirValue, counts: &mut HashMap<String, usize>) 
             count_local_uses_in_val(base, counts);
             count_local_uses_in_val(index, counts);
         }
-        MirValue::Not(inner) => count_local_uses_in_val(inner, counts),
+        MirValue::Not(inner) | MirValue::BitNot(inner) => count_local_uses_in_val(inner, counts),
+        MirValue::ArrayLiteral(elems) => {
+            for e in elems {
+                count_local_uses_in_val(e, counts);
+            }
+        }
         MirValue::Binary { lhs, rhs, .. } => {
             count_local_uses_in_val(lhs, counts);
             count_local_uses_in_val(rhs, counts);
@@ -914,7 +936,14 @@ fn count_local_uses_in_fn(func: &MirFunction) -> HashMap<String, usize> {
     for bb in &func.blocks {
         for stmt in &bb.stmts {
             match stmt {
-                MirStmt::Require { cond, .. } => count_local_uses_in_val(cond, &mut counts),
+                MirStmt::Require { cond, error, .. } => {
+                    count_local_uses_in_val(cond, &mut counts);
+                    if let Some(err) = error {
+                        for arg in &err.args {
+                            count_local_uses_in_val(arg, &mut counts);
+                        }
+                    }
+                }
                 MirStmt::Assign { target, value } => {
                     if !matches!(target, MirValue::Local(_)) {
                         count_local_uses_in_val(target, &mut counts);
@@ -967,6 +996,11 @@ fn count_local_uses_in_fn(func: &MirFunction) -> HashMap<String, usize> {
         match &bb.terminator {
             MirTerminator::Branch { cond, .. } => count_local_uses_in_val(cond, &mut counts),
             MirTerminator::Return(Some(v)) => count_local_uses_in_val(v, &mut counts),
+            MirTerminator::RevertError(err) => {
+                for arg in &err.args {
+                    count_local_uses_in_val(arg, &mut counts);
+                }
+            }
             _ => {}
         }
     }
@@ -1024,6 +1058,77 @@ fn record_proven_fact(
         }
         _ => {}
     }
+}
+
+fn emit_revert_error_ops(
+    mir: &MirModule,
+    err_ref: &MirErrorRef,
+    emit_scratch_base: u64,
+    env: &mut ValEnv<'_>,
+    layout: &mut StorageLayout,
+    ops: &mut Vec<Op>,
+) {
+    let Some(err_decl) = mir.errors.iter().find(|e| e.name == err_ref.name) else {
+        ops.push(Op::PushLabel(env.revert_label()));
+        ops.push(Op::Jump);
+        return;
+    };
+    let sel = error_selector(&err_ref.name, mir).unwrap_or(0);
+    let mut sel_word = [0u8; 32];
+    sel_word[..4].copy_from_slice(&sel.to_be_bytes());
+    // Store the 32-byte selector word FIRST so writing arg[0] at `emit_scratch_base + 4`
+    // only overwrites the trailing 28 zero bytes, rather than clobbering the upper 28 bytes
+    // of arg[0] with zeros.
+    ops.push(Op::PushBytes(sel_word.to_vec()));
+    ops.push(push_u64(emit_scratch_base));
+    ops.push(Op::MStore);
+    let body_base = emit_scratch_base + 4;
+    let head_len = (err_decl.params.len() as u64) * 32;
+    let mut tail_off = head_len;
+
+    for (i, (_, ty)) in err_decl.params.iter().enumerate() {
+        let head_abs = body_base + (i as u64) * 32;
+        let Some(arg) = err_ref.args.get(i) else {
+            ops.push(Op::Push0);
+            ops.push(push_u64(head_abs));
+            ops.push(Op::MStore);
+            continue;
+        };
+        if is_dynamic_abi_type(ty) {
+            ops.push(push_u64(tail_off));
+            ops.push(push_u64(head_abs));
+            ops.push(Op::MStore);
+            let t_abs = body_base + tail_off;
+            if let MirValue::Str(s) = arg {
+                let (len, words) = abi_encode_dynamic_words(s.as_bytes());
+                ops.push(push_u64(len as u64));
+                ops.push(push_u64(t_abs));
+                ops.push(Op::MStore);
+                for (wi, word) in words.iter().enumerate() {
+                    let w_abs = t_abs + 32 + (wi as u64) * 32;
+                    ops.push(Op::PushBytes(word.to_vec()));
+                    ops.push(push_u64(w_abs));
+                    ops.push(Op::MStore);
+                }
+                tail_off += 32 + (words.len() as u64) * 32;
+            } else {
+                ops.push(push_u64(32));
+                ops.push(push_u64(t_abs));
+                ops.push(Op::MStore);
+                emit_val_ops(arg, env, layout, ops);
+                ops.push(push_u64(t_abs + 32));
+                ops.push(Op::MStore);
+                tail_off += 64;
+            }
+        } else {
+            emit_val_ops(arg, env, layout, ops);
+            ops.push(push_u64(head_abs));
+            ops.push(Op::MStore);
+        }
+    }
+    ops.push(push_u64(4 + tail_off));
+    ops.push(push_u64(emit_scratch_base));
+    ops.push(Op::Revert);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1091,6 +1196,7 @@ fn emit_fn_blocks(
                 },
                 Some(MirStmt::Require {
                     cond: MirValue::Local(req_name),
+                    error: None,
                     ..
                 }),
             ) = (stmt, bb.stmts.get(stmt_idx + 1))
@@ -1132,11 +1238,21 @@ fn emit_fn_blocks(
             }
             stmt_idx += 1;
             match stmt {
-                MirStmt::Require { cond, .. } => {
-                    emit_val_ops(cond, env, layout, ops);
-                    ops.push(Op::IsZero);
-                    ops.push(Op::PushLabel(rev));
-                    ops.push(Op::JumpI);
+                MirStmt::Require { cond, error, .. } => {
+                    if let Some(err_ref) = error {
+                        let pass_lbl = format!("{block_prefix}_req_ok_{}_{stmt_idx}", bb.id);
+                        emit_val_ops(cond, env, layout, ops);
+                        ops.push(Op::PushLabelDyn(pass_lbl.clone()));
+                        ops.push(Op::JumpI);
+                        emit_revert_error_ops(mir, err_ref, emit_scratch_base, env, layout, ops);
+                        ops.push(Op::LabelDyn(pass_lbl));
+                        ops.push(Op::JumpDest);
+                    } else {
+                        emit_val_ops(cond, env, layout, ops);
+                        ops.push(Op::IsZero);
+                        ops.push(Op::PushLabel(rev));
+                        ops.push(Op::JumpI);
+                    }
                 }
                 MirStmt::Assign {
                     target: MirValue::Local(n),
@@ -3004,6 +3120,9 @@ fn emit_fn_blocks(
                 ops.push(Op::PushLabel(rev));
                 ops.push(Op::Jump);
             }
+            MirTerminator::RevertError(err_ref) => {
+                emit_revert_error_ops(mir, err_ref, emit_scratch_base, env, layout, ops);
+            }
             MirTerminator::Return(val_opt) => {
                 if env.in_init {
                     ops.push(Op::PushLabel("init_done"));
@@ -3465,7 +3584,13 @@ pub fn assemble_mir_to_evm_with_options(mir: &MirModule, use_transient_guard: bo
         // Mandatory auth check + zero-address bypass guard
         if let Some(auth) = &func.auth_check {
             match auth {
-                MirValue::Bool(true) | MirValue::Caller => {}
+                MirValue::Bool(true) => {}
+                MirValue::Caller => {
+                    rt.push(Op::Caller);
+                    rt.push(Op::IsZero);
+                    rt.push(Op::PushLabel("revert_err"));
+                    rt.push(Op::JumpI);
+                }
                 other => {
                     rt.push(Op::Caller);
                     rt.push(Op::IsZero);

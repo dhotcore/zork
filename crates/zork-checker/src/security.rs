@@ -6,12 +6,204 @@
 //! - E0209: Unprotected `mint` / `burn` / `destroy` on an action with `by anyone`
 //! - E0210: Opt-in warning for unguarded zero-amount transfers (`--warn-zero-transfer`)
 
+use std::collections::HashMap;
+
 use zork_diagnostics::{Diagnostic, Severity};
 use zork_syntax::ast::*;
 
 use crate::fmt_expr;
 
+/// Computes the fixed-point map of helper names that directly or transitively
+/// perform privileged operations (`mint`, `burn`, or `destroy`).
+pub fn compute_privileged_helpers(contract: &Contract) -> HashMap<String, &'static str> {
+    let mut helpers: HashMap<&str, &HelperDecl> = HashMap::new();
+    for item in &contract.items {
+        if let ContractItem::Helper(h) = item {
+            helpers.insert(h.name.as_str(), h);
+        }
+    }
+
+    let mut privileged: HashMap<String, &'static str> = HashMap::new();
+    loop {
+        let mut changed = false;
+        for (name, h) in &helpers {
+            if privileged.contains_key(*name) {
+                continue;
+            }
+            if let Some(op) = find_privileged_op_in_stmts(&h.body, &privileged) {
+                privileged.insert((*name).to_string(), op);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    privileged
+}
+
+fn find_privileged_op_in_stmts(
+    stmts: &[Stmt],
+    privileged: &HashMap<String, &'static str>,
+) -> Option<&'static str> {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Mint { .. } => return Some("mint"),
+            Stmt::Burn { .. } => return Some("burn"),
+            Stmt::Destroy { .. } => return Some("destroy"),
+            Stmt::Call { target, args, value, .. } => {
+                if let Some(&op) = privileged.get(target.as_str()) {
+                    return Some(op);
+                }
+                for arg in args {
+                    if let Some(op) = find_privileged_op_in_expr(arg, privileged) {
+                        return Some(op);
+                    }
+                }
+                if let Some(ev) = value {
+                    if let Some(op) = find_privileged_op_in_expr(ev, privileged) {
+                        return Some(op);
+                    }
+                }
+            }
+            Stmt::Let { value, .. } => {
+                if let Some(op) = find_privileged_op_in_expr(value, privileged) {
+                    return Some(op);
+                }
+            }
+            Stmt::Match { subject, arms, .. } => {
+                if let Some(op) = find_privileged_op_in_expr(subject, privileged) {
+                    return Some(op);
+                }
+                for arm in arms {
+                    if let Some(op) = find_privileged_op_in_stmts(&arm.body, privileged) {
+                        return Some(op);
+                    }
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                if let Some(op) = find_privileged_op_in_expr(target, privileged)
+                    .or_else(|| find_privileged_op_in_expr(value, privileged))
+                {
+                    return Some(op);
+                }
+            }
+            Stmt::Transfer { amount, from, to, .. } => {
+                if let Some(op) = find_privileged_op_in_expr(amount, privileged)
+                    .or_else(|| find_privileged_op_in_expr(from, privileged))
+                    .or_else(|| find_privileged_op_in_expr(to, privileged))
+                {
+                    return Some(op);
+                }
+            }
+            Stmt::Create { fields, .. } => {
+                for (_, val) in fields {
+                    if let Some(op) = find_privileged_op_in_expr(val, privileged) {
+                        return Some(op);
+                    }
+                }
+            }
+            Stmt::Fail { reason, .. } => {
+                if let Some(op) = find_privileged_op_in_expr(reason, privileged) {
+                    return Some(op);
+                }
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                if let Some(op) = find_privileged_op_in_expr(v, privileged) {
+                    return Some(op);
+                }
+            }
+            Stmt::Return { value: None, .. } => {}
+            Stmt::Expr { expr, .. } => {
+                if let Some(op) = find_privileged_op_in_expr(expr, privileged) {
+                    return Some(op);
+                }
+            }
+            Stmt::If { cond, then_body, else_body, .. } => {
+                if let Some(op) = find_privileged_op_in_expr(cond, privileged)
+                    .or_else(|| find_privileged_op_in_stmts(then_body, privileged))
+                    .or_else(|| find_privileged_op_in_stmts(else_body, privileged))
+                {
+                    return Some(op);
+                }
+            }
+            Stmt::For { iter, body, .. } => {
+                if let Some(op) = find_privileged_op_in_expr(iter, privileged)
+                    .or_else(|| find_privileged_op_in_stmts(body, privileged))
+                {
+                    return Some(op);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_privileged_op_in_expr(
+    expr: &Expr,
+    privileged: &HashMap<String, &'static str>,
+) -> Option<&'static str> {
+    match expr {
+        Expr::Call { name, args, value, .. } => {
+            if let Some(&op) = privileged.get(name.as_str()) {
+                return Some(op);
+            }
+            for arg in args {
+                if let Some(op) = find_privileged_op_in_expr(arg, privileged) {
+                    return Some(op);
+                }
+            }
+            if let Some(ev) = value {
+                return find_privileged_op_in_expr(ev, privileged);
+            }
+            None
+        }
+        Expr::Binary { left, right, .. } => find_privileged_op_in_expr(left, privileged)
+            .or_else(|| find_privileged_op_in_expr(right, privileged)),
+        Expr::Not(inner, _) | Expr::BitNot(inner, _) | Expr::Old(inner, _) | Expr::FieldAccess { base: inner, .. } => {
+            find_privileged_op_in_expr(inner, privileged)
+        }
+        Expr::ArrayLiteral { elements, .. } => {
+            for e in elements {
+                if let Some(op) = find_privileged_op_in_expr(e, privileged) {
+                    return Some(op);
+                }
+            }
+            None
+        }
+        Expr::Index { base, index, .. } => find_privileged_op_in_expr(base, privileged)
+            .or_else(|| find_privileged_op_in_expr(index, privileged)),
+        Expr::DictLiteral { entries, .. } => {
+            for (k, v) in entries {
+                if let Some(op) = find_privileged_op_in_expr(k, privileged)
+                    .or_else(|| find_privileged_op_in_expr(v, privileged))
+                {
+                    return Some(op);
+                }
+            }
+            None
+        }
+        Expr::Ident(..)
+        | Expr::Caller(_)
+        | Expr::Owner(_)
+        | Expr::Bool(..)
+        | Expr::Int(..)
+        | Expr::Decimal(..)
+        | Expr::Hex(..)
+        | Expr::Str(..) => None,
+    }
+}
+
 pub fn check_action_security(action: &ActionDecl, diags: &mut Vec<Diagnostic>) {
+    let empty = HashMap::new();
+    check_action_security_with_helpers(action, &empty, diags);
+}
+
+pub fn check_action_security_with_helpers(
+    action: &ActionDecl,
+    privileged_helpers: &HashMap<String, &'static str>,
+    diags: &mut Vec<Diagnostic>,
+) {
     let is_public_anyone = matches!(action.by, Some(AuthClause::Anyone));
     for req in &action.requires {
         check_expr_div_zero(&req.condition, &action.name, diags);
@@ -33,25 +225,34 @@ pub fn check_action_security(action: &ActionDecl, diags: &mut Vec<Diagnostic>) {
             check_expr_div_zero(arg, &action.name, diags);
         }
     }
-    check_stmts_security(&action.body, &action.name, is_public_anyone, diags);
+    check_stmts_security(
+        &action.body,
+        &action.name,
+        is_public_anyone,
+        privileged_helpers,
+        diags,
+    );
 }
 
 pub fn check_init_security(init: &InitDecl, diags: &mut Vec<Diagnostic>) {
+    let empty = HashMap::new();
     for req in &init.requires {
         check_expr_div_zero(&req.condition, "init", diags);
         if let Some(err) = &req.error {
             check_expr_div_zero(err, "init", diags);
         }
     }
-    check_stmts_security(&init.body, "init", false, diags);
+    check_stmts_security(&init.body, "init", false, &empty, diags);
 }
 
 pub fn check_view_security(view: &ViewDecl, diags: &mut Vec<Diagnostic>) {
-    check_stmts_security(&view.body, &view.name, false, diags);
+    let empty = HashMap::new();
+    check_stmts_security(&view.body, &view.name, false, &empty, diags);
 }
 
 pub fn check_helper_security(helper: &HelperDecl, diags: &mut Vec<Diagnostic>) {
-    check_stmts_security(&helper.body, &helper.name, false, diags);
+    let empty = HashMap::new();
+    check_stmts_security(&helper.body, &helper.name, false, &empty, diags);
 }
 
 pub fn check_expr_security(expr: &Expr, context_name: &str, diags: &mut Vec<Diagnostic>) {
@@ -106,6 +307,7 @@ fn contains_transfer_stmt(stmts: &[Stmt]) -> bool {
             else_body,
             ..
         } => contains_transfer_stmt(then_body) || contains_transfer_stmt(else_body),
+        Stmt::Match { arms, .. } => arms.iter().any(|a| contains_transfer_stmt(&a.body)),
         Stmt::For { body, .. } => contains_transfer_stmt(body),
         _ => false,
     })
@@ -283,10 +485,26 @@ fn check_stmts_security(
     stmts: &[Stmt],
     fn_name: &str,
     is_public_anyone: bool,
+    privileged_helpers: &HashMap<String, &'static str>,
     diags: &mut Vec<Diagnostic>,
 ) {
     for stmt in stmts {
         match stmt {
+            Stmt::Match { subject, arms, .. } => {
+                check_expr_div_zero(subject, fn_name, diags);
+                if is_public_anyone {
+                    check_expr_privileged_calls(subject, fn_name, privileged_helpers, diags);
+                }
+                for arm in arms {
+                    check_stmts_security(
+                        &arm.body,
+                        fn_name,
+                        is_public_anyone,
+                        privileged_helpers,
+                        diags,
+                    );
+                }
+            }
             Stmt::Transfer { amount, from, to, span } => {
                 check_expr_div_zero(amount, fn_name, diags);
                 check_expr_div_zero(from, fn_name, diags);
@@ -351,38 +569,85 @@ fn check_stmts_security(
             Stmt::Assign { target, value, .. } => {
                 check_expr_div_zero(target, fn_name, diags);
                 check_expr_div_zero(value, fn_name, diags);
+                if is_public_anyone {
+                    check_expr_privileged_calls(target, fn_name, privileged_helpers, diags);
+                    check_expr_privileged_calls(value, fn_name, privileged_helpers, diags);
+                }
             }
             Stmt::Let { value, .. } => {
                 check_expr_div_zero(value, fn_name, diags);
+                if is_public_anyone {
+                    check_expr_privileged_calls(value, fn_name, privileged_helpers, diags);
+                }
             }
             Stmt::Return { value: Some(value), .. } => {
                 check_expr_div_zero(value, fn_name, diags);
+                if is_public_anyone {
+                    check_expr_privileged_calls(value, fn_name, privileged_helpers, diags);
+                }
             }
             Stmt::Return { value: None, .. } => {}
             Stmt::Create { fields, .. } => {
                 for (_, val) in fields {
                     check_expr_div_zero(val, fn_name, diags);
+                    if is_public_anyone {
+                        check_expr_privileged_calls(val, fn_name, privileged_helpers, diags);
+                    }
                 }
             }
-            Stmt::Call { args, .. } => {
+            Stmt::Call { target, args, value, span } => {
                 for arg in args {
                     check_expr_div_zero(arg, fn_name, diags);
+                    if is_public_anyone {
+                        check_expr_privileged_calls(arg, fn_name, privileged_helpers, diags);
+                    }
+                }
+                if let Some(ev) = value {
+                    check_expr_div_zero(ev, fn_name, diags);
+                    if is_public_anyone {
+                        check_expr_privileged_calls(ev, fn_name, privileged_helpers, diags);
+                    }
+                }
+                if is_public_anyone {
+                    if let Some(&op) = privileged_helpers.get(target.as_str()) {
+                        diags.push(Diagnostic {
+                            severity: Severity::Error,
+                            code: "E0209",
+                            message: format!(
+                                "privilege escalation in action '{}': helper '{}' performs `{}` and cannot be called under `by anyone`",
+                                fn_name, target, op
+                            ),
+                            span: *span,
+                        });
+                    }
                 }
             }
             Stmt::Fail { reason, .. } => {
                 check_expr_div_zero(reason, fn_name, diags);
+                if is_public_anyone {
+                    check_expr_privileged_calls(reason, fn_name, privileged_helpers, diags);
+                }
             }
             Stmt::Expr { expr, .. } => {
                 check_expr_div_zero(expr, fn_name, diags);
+                if is_public_anyone {
+                    check_expr_privileged_calls(expr, fn_name, privileged_helpers, diags);
+                }
             }
             Stmt::If { cond, then_body, else_body, .. } => {
                 check_expr_div_zero(cond, fn_name, diags);
-                check_stmts_security(then_body, fn_name, is_public_anyone, diags);
-                check_stmts_security(else_body, fn_name, is_public_anyone, diags);
+                if is_public_anyone {
+                    check_expr_privileged_calls(cond, fn_name, privileged_helpers, diags);
+                }
+                check_stmts_security(then_body, fn_name, is_public_anyone, privileged_helpers, diags);
+                check_stmts_security(else_body, fn_name, is_public_anyone, privileged_helpers, diags);
             }
             Stmt::For { iter, body, .. } => {
                 check_expr_div_zero(iter, fn_name, diags);
-                check_stmts_security(body, fn_name, is_public_anyone, diags);
+                if is_public_anyone {
+                    check_expr_privileged_calls(iter, fn_name, privileged_helpers, diags);
+                }
+                check_stmts_security(body, fn_name, is_public_anyone, privileged_helpers, diags);
             }
         }
     }
@@ -400,6 +665,68 @@ fn is_zero_literal(expr: &Expr) -> bool {
             !trimmed.is_empty() && trimmed.chars().all(|c| c == '0')
         }
         _ => false,
+    }
+}
+
+fn check_expr_privileged_calls(
+    expr: &Expr,
+    action_name: &str,
+    privileged_helpers: &HashMap<String, &'static str>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    match expr {
+        Expr::Call { name, args, value, span } => {
+            if let Some(&op) = privileged_helpers.get(name.as_str()) {
+                diags.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: "E0209",
+                    message: format!(
+                        "privilege escalation in action '{}': helper '{}' performs `{}` and cannot be called under `by anyone`",
+                        action_name, name, op
+                    ),
+                    span: *span,
+                });
+            }
+            for arg in args {
+                check_expr_privileged_calls(arg, action_name, privileged_helpers, diags);
+            }
+            if let Some(ev) = value {
+                check_expr_privileged_calls(ev, action_name, privileged_helpers, diags);
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            check_expr_privileged_calls(left, action_name, privileged_helpers, diags);
+            check_expr_privileged_calls(right, action_name, privileged_helpers, diags);
+        }
+        Expr::BitNot(inner, _) => {
+            check_expr_privileged_calls(inner, action_name, privileged_helpers, diags);
+        }
+        Expr::ArrayLiteral { elements, .. } => {
+            for e in elements {
+                check_expr_privileged_calls(e, action_name, privileged_helpers, diags);
+            }
+        }
+        Expr::Not(inner, _) | Expr::Old(inner, _) | Expr::FieldAccess { base: inner, .. } => {
+            check_expr_privileged_calls(inner, action_name, privileged_helpers, diags);
+        }
+        Expr::Index { base, index, .. } => {
+            check_expr_privileged_calls(base, action_name, privileged_helpers, diags);
+            check_expr_privileged_calls(index, action_name, privileged_helpers, diags);
+        }
+        Expr::DictLiteral { entries, .. } => {
+            for (k, v) in entries {
+                check_expr_privileged_calls(k, action_name, privileged_helpers, diags);
+                check_expr_privileged_calls(v, action_name, privileged_helpers, diags);
+            }
+        }
+        Expr::Ident(..)
+        | Expr::Caller(_)
+        | Expr::Owner(_)
+        | Expr::Bool(..)
+        | Expr::Int(..)
+        | Expr::Decimal(..)
+        | Expr::Hex(..)
+        | Expr::Str(..) => {}
     }
 }
 
@@ -426,9 +753,12 @@ fn check_expr_div_zero(expr: &Expr, action_name: &str, diags: &mut Vec<Diagnosti
         }
         Expr::Not(inner, _) | Expr::Old(inner, _) => check_expr_div_zero(inner, action_name, diags),
         Expr::FieldAccess { base, .. } => check_expr_div_zero(base, action_name, diags),
-        Expr::Call { args, .. } => {
+        Expr::Call { args, value, .. } => {
             for arg in args {
                 check_expr_div_zero(arg, action_name, diags);
+            }
+            if let Some(ev) = value {
+                check_expr_div_zero(ev, action_name, diags);
             }
         }
         Expr::DictLiteral { entries, .. } => {

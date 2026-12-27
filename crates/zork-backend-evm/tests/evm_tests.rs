@@ -30,7 +30,7 @@ fn emits_strict_yul_from_mir() {
             blocks: vec![MirBlock {
                 id: 0,
                 stmts: vec![
-                    MirStmt::Require { cond: MirValue::Bool(true), reason: None },
+                    MirStmt::Require { cond: MirValue::Bool(true), reason: None, error: None },
                     MirStmt::CheckedBinOp {
                         dst: "next_bal".into(),
                         op: MirBinOp::Sub,
@@ -47,6 +47,7 @@ fn emits_strict_yul_from_mir() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -104,6 +105,7 @@ fn assembles_direct_evm_bytecode_with_push0_no_solc() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let bytecode = assemble_mir_to_evm(&mir);
     assert!(!bytecode.is_empty());
@@ -194,6 +196,7 @@ fn emits_keccak_keyed_record_and_nested_dict_slots() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -256,6 +259,7 @@ fn hashes_string_dict_keys_distinctly_and_encodes_large_ints_and_hex() {
             }],
         }),
         functions: vec![],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -332,6 +336,7 @@ fn emits_full_abi_entries_keccak_event_topic_and_staticcall_safe_view() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -381,6 +386,7 @@ fn emits_full_abi_entries_keccak_event_topic_and_staticcall_safe_view() {
                 terminator: MirTerminator::Return(Some(MirValue::Int("42".into()))),
             }],
         }],
+        metadata: Default::default(),
     };
     let view_yul = emit_yul_from_mir(&view_only);
     let rt_start = view_yul.find("object \"runtime\"").unwrap();
@@ -435,6 +441,7 @@ fn view_with_local_let_and_binop_is_staticcall_safe_in_yul_and_native() {
                 terminator: MirTerminator::Return(Some(MirValue::Local("total".into()))),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&view_mod);
@@ -540,6 +547,7 @@ fn canonical_event_topic_and_abi_match_declared_signature() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     assert_eq!(
@@ -640,6 +648,7 @@ fn emits_indexed_topics_and_abi_encoded_data_in_yul_and_native() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -701,6 +710,7 @@ fn dynamic_string_bytes_event_abi_head_tail_encoding() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -817,6 +827,7 @@ fn owner_auth_uses_reserved_slot_1_and_scopes_resource_ops_in_yul() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     let layout = zork_backend_evm::abi::StorageLayout::from_mir(&mir);
@@ -950,6 +961,7 @@ fn singleton_entities_omit_bytes32_params_and_use_direct_storage_slots() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     let abi = zork_backend_evm::emit_abi_json_from_mir(&mir);
@@ -1041,6 +1053,7 @@ fn singleton_destroy_automated_and_local_val_never_reference_undeclared_arg() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -1165,6 +1178,7 @@ fn dynamic_string_return_abi_encoding_yul_and_native() {
                 ],
             },
         ],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -1241,6 +1255,7 @@ fn non_literal_dynamic_return_evaluates_before_writing_abi_header() {
                 })),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -1384,6 +1399,7 @@ fn emits_external_call_payable_and_dynamic_string_storage() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -1441,6 +1457,7 @@ fn proven_facts_elide_redundant_checks_and_invalidate_on_assign() {
             MirStmt::Require {
                 cond: MirValue::Local("__tmp_0".into()),
                 reason: Some("b must be > 0".into()),
+                error: None,
             },
         ];
         if reassign_b {
@@ -1483,6 +1500,7 @@ fn proven_facts_elide_redundant_checks_and_invalidate_on_assign() {
                     terminator: MirTerminator::Return(Some(MirValue::Local("q".into()))),
                 }],
             }],
+            metadata: Default::default(),
         }
     };
 
@@ -1564,6 +1582,7 @@ fn wave1_and_wave2_evm_parity_checks() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let yul = emit_yul_from_mir(&mir);
@@ -1620,6 +1639,7 @@ fn med_new_2_external_call_without_callee_panics() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let _ = zork_backend_evm::asm::assemble_mir_to_evm(&mir);
 }
@@ -1659,6 +1679,7 @@ fn med1_safe_smod_and_asm_smod_reject_int256_min_mod_neg1() {
                 terminator: MirTerminator::Return(Some(MirValue::Local("r".into()))),
             }],
         }],
+        metadata: Default::default(),
     };
     let yul = zork_backend_evm::emit_yul_from_mir(&mir);
     assert!(
@@ -1702,6 +1723,7 @@ fn med4_automated_check_and_perform_upkeep_are_real() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let yul = zork_backend_evm::emit_yul_from_mir(&mir);
     assert!(yul.contains("return(0x00, 0x80)"), "checkUpkeep must return ABI (bool, bytes)");
@@ -1746,6 +1768,7 @@ fn med4_automated_check_and_perform_upkeep_are_real() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let param_yul = zork_backend_evm::emit_yul_from_mir(&param_mir);
     assert!(
@@ -1869,6 +1892,7 @@ fn typed_integer_suffixes_emit_valid_yul_and_bytecode() {
                 terminator: MirTerminator::Return(Some(MirValue::Int("7u64".into()))),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let yul = zork_backend_evm::emit_yul_from_mir(&mir);
@@ -1915,6 +1939,7 @@ fn validate_evm_mir_rejects_missing_callee_without_panic() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let err = zork_backend_evm::validate_evm_mir(&mir)
         .expect_err("external call without callee must return Err");
@@ -1972,6 +1997,7 @@ fn emit_dynamic_indexed_and_data_args_in_yul_and_asm() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let yul = emit_yul_from_mir(&mir);
     assert!(yul.contains("let _ev_tail :="), "Yul Emit must track dynamic tail offset:\n{yul}");
@@ -2017,6 +2043,7 @@ fn abi_includes_upkeep_for_automated_contracts_and_preallocates_extcall_fields()
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let abi = zork_backend_evm::emit_abi_json_from_mir(&mir);
     assert!(abi.contains(r#""name":"checkUpkeep""#), "ABI must include checkUpkeep:\n{abi}");
@@ -2078,6 +2105,7 @@ fn asm_emit_indexed_dynamic_field_does_not_clobber_static_data_args() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let bin = assemble_mir_to_evm(&mir);
     // In ASM emit, when indexed_args has a runtime dynamic field and data_args are static:
@@ -2188,6 +2216,7 @@ fn batch2_abi_custom_errors_field_destroy_checkupkeep_when_and_bytes_emit() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     // Custom errors in ABI JSON
@@ -2251,6 +2280,7 @@ fn validate_evm_mir_rejects_unsupported_dynamic_external_call_args() {
             record_seeds: Default::default(),
             init: if in_init { Some(f.clone()) } else { None },
             functions: if in_init { vec![] } else { vec![f] },
+            metadata: Default::default(),
         }
     };
 
@@ -2337,6 +2367,7 @@ fn external_call_return_binding_and_eth_value_forwarding_yul_and_asm() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     zork_backend_evm::validate_evm_mir(&valid_mir).expect("valid action must pass validation");
 
@@ -2412,4 +2443,367 @@ fn external_call_return_binding_and_eth_value_forwarding_yul_and_asm() {
     // Native ASM must also emit cleanly without panic
     let bytecode = zork_backend_evm::asm::assemble_mir_to_evm(&valid_mir);
     assert!(!bytecode.is_empty(), "native ASM bytecode must be non-empty");
+}
+
+#[test]
+fn evm_no_expr_magic_and_enforces_nonzero_caller() {
+    let mir = MirModule {
+        name: "CallerAndExpr".into(),
+        version: 1,
+        events: vec![],
+        errors: vec![],
+        singleton_records: Default::default(),
+        record_seeds: Default::default(),
+        init: None,
+        functions: vec![MirFunction {
+            name: "echo_expr".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Caller),
+            params: vec![("expr".into(), MirType::Uint(256), false)],
+            ret_ty: MirType::Uint(256),
+            blocks: vec![MirBlock {
+                id: 0,
+                stmts: vec![],
+                terminator: MirTerminator::Return(Some(MirValue::Local("expr".into()))),
+            }],
+        }],
+        metadata: Default::default(),
+    };
+    let yul = emit_yul_from_mir(&mir);
+    assert!(
+        yul.contains("if iszero(caller()) { revert(0, 0) }"),
+        "EVM Yul `by caller` must reject zero address:\n{yul}"
+    );
+    assert!(
+        yul.contains("arg_expr"),
+        "literal parameter named `expr` must emit `arg_expr`, not `1`:\n{yul}"
+    );
+    let bc = zork_backend_evm::asm::assemble_mir_to_evm(&mir);
+    assert!(!bc.is_empty(), "ASM bytecode must be non-empty");
+}
+
+#[test]
+fn evm_encodes_structured_custom_errors_in_yul_asm_and_abi() {
+    use zork_backend_evm::abi::{error_selector, error_signature};
+    use zork_backend_evm::emit_abi_json_from_mir;
+    use zork_ir::mir::{MirError, MirErrorRef};
+
+    let mir = MirModule {
+        name: "CustomErrors".into(),
+        version: 1,
+        events: vec![],
+        errors: vec![
+            MirError {
+                name: "ZeroAmount".into(),
+                message: Some("amount must be positive".into()),
+                params: vec![],
+            },
+            MirError {
+                name: "InsufficientBalance".into(),
+                message: None,
+                params: vec![
+                    ("available".into(), MirType::Uint(64)),
+                    ("needed".into(), MirType::Uint(64)),
+                ],
+            },
+        ],
+        singleton_records: Default::default(),
+        record_seeds: Default::default(),
+        init: None,
+        functions: vec![MirFunction {
+            name: "withdraw".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Bool(true)),
+            params: vec![
+                ("available".into(), MirType::Uint(64), false),
+                ("needed".into(), MirType::Uint(64), false),
+            ],
+            ret_ty: MirType::Unit,
+            blocks: vec![
+                MirBlock {
+                    id: 0,
+                    stmts: vec![MirStmt::Require {
+                        cond: MirValue::Binary {
+                            op: MirBinOp::Gt,
+                            lhs: Box::new(MirValue::Local("needed".into())),
+                            rhs: Box::new(MirValue::Int("0".into())),
+                        },
+                        reason: Some("ZeroAmount".into()),
+                        error: Some(MirErrorRef {
+                            name: "ZeroAmount".into(),
+                            args: vec![],
+                        }),
+                    }],
+                    terminator: MirTerminator::Branch {
+                        cond: MirValue::Binary {
+                            op: MirBinOp::Lt,
+                            lhs: Box::new(MirValue::Local("available".into())),
+                            rhs: Box::new(MirValue::Local("needed".into())),
+                        },
+                        then_bb: 1,
+                        else_bb: 2,
+                    },
+                },
+                MirBlock {
+                    id: 1,
+                    stmts: vec![],
+                    terminator: MirTerminator::RevertError(MirErrorRef {
+                        name: "InsufficientBalance".into(),
+                        args: vec![
+                            MirValue::Local("available".into()),
+                            MirValue::Local("needed".into()),
+                        ],
+                    }),
+                },
+                MirBlock {
+                    id: 2,
+                    stmts: vec![],
+                    terminator: MirTerminator::Return(None),
+                },
+            ],
+        }],
+        metadata: Default::default(),
+    };
+
+    let zero_sig = error_signature("ZeroAmount", &mir).expect("ZeroAmount sig");
+    let insuff_sig =
+        error_signature("InsufficientBalance", &mir).expect("InsufficientBalance sig");
+    assert_eq!(zero_sig, "ZeroAmount()");
+    assert_eq!(insuff_sig, "InsufficientBalance(uint64,uint64)");
+    let zero_sel = error_selector("ZeroAmount", &mir).expect("ZeroAmount sel");
+    let insuff_sel =
+        error_selector("InsufficientBalance", &mir).expect("InsufficientBalance sel");
+
+    let abi = emit_abi_json_from_mir(&mir);
+    assert!(abi.contains(r#"{"type":"error","name":"ZeroAmount","inputs":[]}"#));
+    assert!(abi.contains(
+        r#"{"type":"error","name":"InsufficientBalance","inputs":[{"name":"available","type":"uint64"},{"name":"needed","type":"uint64"}]}"#
+    ));
+
+    let yul = emit_yul_from_mir(&mir);
+    assert!(
+        yul.contains(&format!("shl(224, 0x{zero_sel:08x})")),
+        "Yul must encode ZeroAmount selector:\n{yul}"
+    );
+    assert!(
+        yul.contains(&format!("shl(224, 0x{insuff_sel:08x})")),
+        "Yul must encode InsufficientBalance selector:\n{yul}"
+    );
+    assert!(
+        yul.contains(", 68)"),
+        "Yul must revert with 4 + 2*32 = 68 bytes for InsufficientBalance:\n{yul}"
+    );
+
+    let bc = zork_backend_evm::asm::assemble_mir_to_evm(&mir);
+    assert!(
+        bc.windows(4).any(|w| w == zero_sel.to_be_bytes()),
+        "ASM bytecode must contain ZeroAmount 4-byte selector"
+    );
+    assert!(
+        bc.windows(4).any(|w| w == insuff_sel.to_be_bytes()),
+        "ASM bytecode must contain InsufficientBalance 4-byte selector"
+    );
+}
+
+#[test]
+fn evm_asm_stores_error_selector_before_arg0_to_avoid_clobber() {
+    use zork_backend_evm::abi::error_selector;
+    use zork_ir::mir::{MirError, MirErrorRef};
+
+    let sentinel: u64 = 0x1122_3344_5566_7788;
+    let mir = MirModule {
+        name: "WideErrArg".into(),
+        version: 1,
+        events: vec![],
+        errors: vec![MirError {
+            name: "WideArg".into(),
+            message: None,
+            params: vec![("val".into(), MirType::Uint(64))],
+        }],
+        singleton_records: Default::default(),
+        record_seeds: Default::default(),
+        init: None,
+        functions: vec![MirFunction {
+            name: "fail_wide".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Bool(true)),
+            params: vec![],
+            ret_ty: MirType::Unit,
+            blocks: vec![MirBlock {
+                id: 0,
+                stmts: vec![],
+                terminator: MirTerminator::RevertError(MirErrorRef {
+                    name: "WideArg".into(),
+                    args: vec![MirValue::Int(sentinel.to_string())],
+                }),
+            }],
+        }],
+        metadata: Default::default(),
+    };
+    let sel = error_selector("WideArg", &mir).expect("WideArg selector");
+    let mut sel_word = [0u8; 32];
+    sel_word[..4].copy_from_slice(&sel.to_be_bytes());
+    let sentinel_bytes = sentinel.to_be_bytes();
+
+    let bc = zork_backend_evm::asm::assemble_mir_to_evm(&mir);
+    let sel_pos = bc
+        .windows(32)
+        .position(|w| w == sel_word)
+        .expect("selector 32-byte word must appear in ASM bytecode");
+    let arg_pos = bc
+        .windows(8)
+        .position(|w| w == sentinel_bytes)
+        .expect("64-bit arg sentinel must appear in ASM bytecode");
+    assert!(
+        sel_pos < arg_pos,
+        "ASM must MSTORE selector word (at {sel_pos}) BEFORE arg[0] (at {arg_pos}), \
+         otherwise MSTORE(base, sel_word) zeroes the upper 28 bytes of arg[0]"
+    );
+}
+
+#[test]
+fn evm_init_dynamic_string_checks_codesize_bounds() {
+    let mir = MirModule {
+        name: "InitStr".into(),
+        version: 1,
+        events: vec![],
+        errors: vec![],
+        singleton_records: Default::default(),
+        record_seeds: Default::default(),
+        init: Some(MirFunction {
+            name: "init".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: None,
+            params: vec![
+                ("cfg".into(), MirType::Record("Config".into()), true),
+                ("name".into(), MirType::String, false),
+            ],
+            ret_ty: MirType::Unit,
+            blocks: vec![MirBlock {
+                id: 0,
+                stmts: vec![MirStmt::Assign {
+                    target: MirValue::Field {
+                        base: "cfg".into(),
+                        field: "name".into(),
+                    },
+                    value: MirValue::Local("name".into()),
+                }],
+                terminator: MirTerminator::Return(None),
+            }],
+        }),
+        functions: vec![],
+        metadata: Default::default(),
+    };
+    let yul = emit_yul_from_mir(&mir);
+    assert!(
+        yul.contains("lt(codesize(), _args_start)"),
+        "init dynamic arg decoding must check codesize() against _args_start:\n{yul}"
+    );
+    assert!(
+        yul.contains("gt(_rel, sub(codesize(), _args_base))"),
+        "init dynamic string decoding must bounds-check _rel against codesize():\n{yul}"
+    );
+    assert!(
+        yul.contains("gt(_len, sub(codesize(), _data_src))"),
+        "init dynamic string decoding must bounds-check _len against codesize():\n{yul}"
+    );
+}
+
+#[test]
+fn evm_emits_bitwise_ops_with_correct_shift_operand_order() {
+    let mir = MirModule {
+        name: "BitwiseOps".into(),
+        version: 1,
+        events: vec![],
+        errors: vec![],
+        singleton_records: Default::default(),
+        record_seeds: Default::default(),
+        init: None,
+        functions: vec![MirFunction {
+            name: "compute".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Bool(true)),
+            params: vec![
+                ("a".into(), MirType::Uint(256), false),
+                ("b".into(), MirType::Uint(256), false),
+            ],
+            ret_ty: MirType::Uint(256),
+            blocks: vec![MirBlock {
+                id: 0,
+                stmts: vec![
+                    MirStmt::Assign {
+                        target: MirValue::Local("t1".into()),
+                        value: MirValue::Binary {
+                            op: MirBinOp::BitAnd,
+                            lhs: Box::new(MirValue::Local("a".into())),
+                            rhs: Box::new(MirValue::Local("b".into())),
+                        },
+                    },
+                    MirStmt::Assign {
+                        target: MirValue::Local("t2".into()),
+                        value: MirValue::Binary {
+                            op: MirBinOp::BitOr,
+                            lhs: Box::new(MirValue::Local("t1".into())),
+                            rhs: Box::new(MirValue::Local("b".into())),
+                        },
+                    },
+                    MirStmt::Assign {
+                        target: MirValue::Local("t3".into()),
+                        value: MirValue::Binary {
+                            op: MirBinOp::BitXor,
+                            lhs: Box::new(MirValue::Local("t2".into())),
+                            rhs: Box::new(MirValue::BitNot(Box::new(MirValue::Local("a".into())))),
+                        },
+                    },
+                    MirStmt::Assign {
+                        target: MirValue::Local("t4".into()),
+                        value: MirValue::Binary {
+                            op: MirBinOp::Shl,
+                            lhs: Box::new(MirValue::Local("t3".into())),
+                            rhs: Box::new(MirValue::Int("4".into())),
+                        },
+                    },
+                    MirStmt::Assign {
+                        target: MirValue::Local("t5".into()),
+                        value: MirValue::Binary {
+                            op: MirBinOp::Shr,
+                            lhs: Box::new(MirValue::Local("t4".into())),
+                            rhs: Box::new(MirValue::Int("2".into())),
+                        },
+                    },
+                ],
+                terminator: MirTerminator::Return(Some(MirValue::Local("t5".into()))),
+            }],
+        }],
+        metadata: Default::default(),
+    };
+    let yul = emit_yul_from_mir(&mir);
+    assert!(yul.contains("and(arg_a, arg_b)"), "missing Yul bitwise and:\n{yul}");
+    assert!(yul.contains("or(arg_t1, arg_b)"), "missing Yul bitwise or:\n{yul}");
+    assert!(yul.contains("xor(arg_t2, not(arg_a))"), "missing Yul xor/not:\n{yul}");
+    assert!(yul.contains("shl(4, arg_t3)"), "Yul shl must be (shift, value):\n{yul}");
+    assert!(yul.contains("shr(2, arg_t4)"), "Yul shr must be (shift, value):\n{yul}");
+
+    let bc = zork_backend_evm::asm::assemble_mir_to_evm(&mir);
+    assert!(!bc.is_empty(), "ASM bytecode for bitwise ops must be non-empty");
 }

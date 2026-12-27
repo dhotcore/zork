@@ -9,4 +9,5 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+zork-syntax.workspace = true
 

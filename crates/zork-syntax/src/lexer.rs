@@ -113,6 +113,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             b'*' => { tokens.push(Token::new(TokenKind::Star, pos, pos + 1)); pos += 1; }
             b'/' => { tokens.push(Token::new(TokenKind::Slash, pos, pos + 1)); pos += 1; }
             b'%' => { tokens.push(Token::new(TokenKind::Percent, pos, pos + 1)); pos += 1; }
+            b'&' => { tokens.push(Token::new(TokenKind::Amp, pos, pos + 1)); pos += 1; }
+            b'|' => { tokens.push(Token::new(TokenKind::Pipe, pos, pos + 1)); pos += 1; }
+            b'^' => { tokens.push(Token::new(TokenKind::Caret, pos, pos + 1)); pos += 1; }
+            b'~' => { tokens.push(Token::new(TokenKind::Tilde, pos, pos + 1)); pos += 1; }
             b':' => {
                 if pos + 1 < len && bytes[pos + 1] == b':' {
                     tokens.push(Token::new(TokenKind::ColonColon, pos, pos + 2));
@@ -157,6 +161,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 if pos + 1 < len && bytes[pos + 1] == b'=' {
                     tokens.push(Token::new(TokenKind::LtEq, pos, pos + 2));
                     pos += 2;
+                } else if pos + 1 < len && bytes[pos + 1] == b'<' {
+                    tokens.push(Token::new(TokenKind::Shl, pos, pos + 2));
+                    pos += 2;
                 } else {
                     tokens.push(Token::new(TokenKind::Lt, pos, pos + 1));
                     pos += 1;
@@ -165,6 +172,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             b'>' => {
                 if pos + 1 < len && bytes[pos + 1] == b'=' {
                     tokens.push(Token::new(TokenKind::GtEq, pos, pos + 2));
+                    pos += 2;
+                } else if pos + 1 < len && bytes[pos + 1] == b'>' {
+                    tokens.push(Token::new(TokenKind::Shr, pos, pos + 2));
                     pos += 2;
                 } else {
                     tokens.push(Token::new(TokenKind::Gt, pos, pos + 1));

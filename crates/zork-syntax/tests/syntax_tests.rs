@@ -601,3 +601,66 @@ contract WithAttr
         vec!["@evm(slot:0)".to_string(), "@version(1.2)".to_string()]
     );
 }
+
+#[test]
+fn parses_unit_enum_variant_double_colon_and_dot() {
+    let src = r#"
+contract EnumSyntax
+  enum Status
+    Open
+    Closed
+  entity State
+    status: Status = Status::Open
+  action set_closed(s: mut State)
+    by anyone
+    does
+      let a = Status::Open
+      let b = Status.Closed
+      s.status = a
+      s.status = b
+"#;
+    let prog = parse_source(src).expect("Enum::Variant and Enum.Variant should parse");
+    assert_eq!(prog.contracts.len(), 1);
+}
+
+#[test]
+fn parses_bitwise_ops_and_nested_generic_shr() {
+    let src = r#"
+contract Bits
+  entity State
+    nested: Map<Address, List<u128>>
+  action calc(a: u64, b: u64) -> u64
+    by anyone
+    does
+      let c = (a & b) | (a ^ b)
+      let d = (c << 2) >> 1
+      return ~d
+"#;
+    let prog = parse_source(src).expect("bitwise ops and Map<Address, List<u128>> must parse");
+    assert_eq!(prog.contracts.len(), 1);
+}
+
+#[test]
+fn parses_array_literals_and_match_stmt() {
+    let src = r#"
+contract ArrayAndMatch
+  enum Mode
+    Fast
+    Safe
+  action run(m: Mode) -> u64
+    by anyone
+    does
+      let nums = [1, 2, 3]
+      let empty = []
+      let mut out = nums[0]
+      match m
+        Mode::Fast -> out = 10
+        Mode.Safe ->
+          out = 20
+        _ ->
+          out = 0
+      return out
+"#;
+    let prog = parse_source(src).expect("array literals and match statement must parse");
+    assert_eq!(prog.contracts.len(), 1);
+}

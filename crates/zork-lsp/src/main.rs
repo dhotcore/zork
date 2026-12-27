@@ -146,17 +146,50 @@ pub fn analyze_source_with_uri(
                     }
                 }
             }
-            if let Err(diags) = zork_checker::check_program(&prog) {
-                for d in diags {
-                    let (sl, sc) = offset_to_line_col(text, d.span.start);
-                    let (el, ec) = offset_to_line_col(text, d.span.end.max(d.span.start + 1));
-                    out.push((d.code.to_string(), d.message, sl, sc, el, ec));
+            let check_ok = match zork_checker::check_program(&prog) {
+                Ok(_) => true,
+                Err(diags) => {
+                    for d in diags {
+                        let (sl, sc) = offset_to_line_col(text, d.span.start);
+                        let (el, ec) = offset_to_line_col(text, d.span.end.max(d.span.start + 1));
+                        out.push((d.code.to_string(), d.message, sl, sc, el, ec));
+                    }
+                    false
                 }
-            }
+            };
             for w in zork_checker::check_metadata_warnings(&prog) {
                 let (sl, sc) = offset_to_line_col(text, w.span.start);
                 let (el, ec) = offset_to_line_col(text, w.span.end.max(w.span.start + 1));
                 out.push((w.code.to_string(), w.message, sl, sc, el, ec));
+            }
+            for w in zork_checker::check_zero_transfer_warnings(&prog) {
+                let (sl, sc) = offset_to_line_col(text, w.span.start);
+                let (el, ec) = offset_to_line_col(text, w.span.end.max(w.span.start + 1));
+                out.push((w.code.to_string(), w.message, sl, sc, el, ec));
+            }
+            if check_ok {
+                for contract in &prog.contracts {
+                    let mir = zork_checker::lower_mir::lower_contract_to_mir(contract);
+                    let (sl, sc) = offset_to_line_col(text, contract.span.start);
+                    let (el, ec) =
+                        offset_to_line_col(text, contract.span.end.max(contract.span.start + 1));
+                    if let Err(e) = zork_backend_evm::validate_evm_mir(&mir) {
+                        let msg = if e.starts_with("EVM backend") {
+                            e
+                        } else {
+                            format!("EVM backend: {e}")
+                        };
+                        out.push(("W0301".to_string(), msg, sl, sc, el, ec));
+                    }
+                    if let Err(e) = zork_backend_solana::validate_solana_mir(&mir) {
+                        let msg = if e.starts_with("Solana backend") {
+                            e
+                        } else {
+                            format!("Solana backend: {e}")
+                        };
+                        out.push(("W0302".to_string(), msg, sl, sc, el, ec));
+                    }
+                }
             }
         }
     }
@@ -420,7 +453,7 @@ fn build_diagnostics_notification(uri: &str, text: &str) -> String {
     let items: Vec<String> = diags
         .into_iter()
         .map(|(code, msg, sl, sc, el, ec)| {
-            let severity = if code.starts_with('W') { 2 } else { 1 };
+            let severity = if code.starts_with('W') || code == "E0210" { 2 } else { 1 };
             format!(
                 r#"{{"range":{{"start":{{"line":{sl},"character":{sc}}},"end":{{"line":{el},"character":{ec}}}}},"severity":{severity},"code":"{}","source":"zork-lsp","message":"{}"}}"#,
                 json_escape(&code),
@@ -782,6 +815,58 @@ mod tests {
         assert!(
             notif.contains(r#""code":"W0202""#),
             "expected W0202 in diagnostics notification, got: {notif}"
+        );
+    }
+
+    #[test]
+    fn surfaces_backend_validation_warnings_as_w0301_and_w0302() {
+        // Payable action is valid on EVM but rejected by validate_solana_mir -> W0302 warning.
+        let sol_warn_src = "contract PayableOnlyEvm\n  payable action deposit()\n    by anyone\n    does\n      return\n";
+        let diags = analyze_source(sol_warn_src);
+        assert!(
+            diags.iter().any(|(code, msg, ..)| code == "W0302" && msg.contains("Solana backend")),
+            "expected W0302 Solana backend warning for payable action, got: {diags:?}"
+        );
+        assert!(
+            !diags.iter().any(|(code, ..)| code == "W0301"),
+            "payable action should not trigger W0301 EVM warning, got: {diags:?}"
+        );
+
+        let mut docs = HashMap::new();
+        let open_msg = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///payable.zork","text":"contract PayableOnlyEvm\n  payable action deposit()\n    by anyone\n    does\n      return\n"}}}"#;
+        let (notif, _) = handle_message(open_msg, &mut docs);
+        let notif = notif.expect("didOpen must return diagnostics notification");
+        assert!(
+            notif.contains(r#""code":"W0302""#) && notif.contains(r#""severity":2"#),
+            "expected W0302 with LSP severity 2, got: {notif}"
+        );
+
+        // External call without explicit callee address fails validate_evm_mir -> W0301 warning.
+        let evm_warn_src = "contract MissingCallee\n  action callOut()\n    by anyone\n    does\n      ext_ping()\n";
+        let evm_diags = analyze_source(evm_warn_src);
+        assert!(
+            evm_diags
+                .iter()
+                .any(|(code, msg, ..)| code == "W0301" && !msg.contains("EVM backend: EVM backend")),
+            "expected single-prefixed W0301 EVM backend warning, got: {evm_diags:?}"
+        );
+    }
+
+    #[test]
+    fn surfaces_zero_transfer_warning_from_checker() {
+        let src = "contract ZeroXfer\n  action transfer(amount: u128)\n    by anyone\n    does\n      return\n";
+        let diags = analyze_source(src);
+        assert!(
+            diags.iter().any(|(code, ..)| code == "E0210"),
+            "expected E0210 warning for unguarded zero transfer, got: {diags:?}"
+        );
+        let mut docs = HashMap::new();
+        let open_msg = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///zeroxfer.zork","text":"contract ZeroXfer\n  action transfer(amount: u128)\n    by anyone\n    does\n      return\n"}}}"#;
+        let (notif, _) = handle_message(open_msg, &mut docs);
+        let notif = notif.expect("didOpen must return diagnostics notification");
+        assert!(
+            notif.contains(r#""code":"E0210""#) && notif.contains(r#""severity":2"#),
+            "expected E0210 with LSP warning severity 2, got: {notif}"
         );
     }
 }

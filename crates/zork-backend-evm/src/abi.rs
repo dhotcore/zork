@@ -76,7 +76,14 @@ impl StorageLayout {
         for bb in &func.blocks {
             for stmt in &bb.stmts {
                 match stmt {
-                    MirStmt::Require { cond, .. } => self.preallocate_val(cond, &rec_params),
+                    MirStmt::Require { cond, error, .. } => {
+                        self.preallocate_val(cond, &rec_params);
+                        if let Some(err) = error {
+                            for arg in &err.args {
+                                self.preallocate_val(arg, &rec_params);
+                            }
+                        }
+                    }
                     MirStmt::Assign { target, value } => {
                         self.preallocate_val(target, &rec_params);
                         self.preallocate_val(value, &rec_params);
@@ -133,6 +140,11 @@ impl StorageLayout {
             match &bb.terminator {
                 MirTerminator::Return(Some(v)) => self.preallocate_val(v, &rec_params),
                 MirTerminator::Branch { cond, .. } => self.preallocate_val(cond, &rec_params),
+                MirTerminator::RevertError(err) => {
+                    for arg in &err.args {
+                        self.preallocate_val(arg, &rec_params);
+                    }
+                }
                 _ => {}
             }
         }
@@ -232,6 +244,20 @@ pub fn event_signature(event_name: &str, mir: &MirModule) -> String {
     } else {
         event_name.to_string()
     }
+}
+
+/// Canonical Ethereum custom error signature `Error(type1,type2,...)`.
+/// Returns `None` when no declaration is present in `mir.errors`.
+pub fn error_signature(error_name: &str, mir: &MirModule) -> Option<String> {
+    mir.errors.iter().find(|e| e.name == error_name).map(|err| {
+        let param_tys: Vec<String> = err.params.iter().map(|(_, t)| abi_type_name(t)).collect();
+        format!("{error_name}({})", param_tys.join(","))
+    })
+}
+
+/// Standard Ethereum 4-byte custom error selector: `keccak256(signature)[..4]`.
+pub fn error_selector(error_name: &str, mir: &MirModule) -> Option<u32> {
+    error_signature(error_name, mir).map(|sig| function_selector(&sig))
 }
 
 /// Standard Ethereum 32-byte event topic: `keccak256(signature)`.

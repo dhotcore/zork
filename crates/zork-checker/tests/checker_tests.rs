@@ -1,4 +1,5 @@
 use zork_checker::check_program;
+use zork_checker::lower_mir::lower_contract_to_mir;
 use zork_syntax::parse_source;
 
 #[test]
@@ -83,7 +84,7 @@ contract UnitMismatch
 #[test]
 fn lowers_vault_contract_to_mir() {
     let prog = parse_source(include_str!("../../../examples/vault.zork")).unwrap();
-    let mir = zork_checker::lower_mir::lower_contract_to_mir(&prog.contracts[0]);
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
     assert_eq!(mir.name, "Vault");
     assert_eq!(mir.functions.len(), 2);
     assert_eq!(mir.functions[0].name, "deposit");
@@ -173,7 +174,6 @@ contract FreeMint
 
 #[test]
 fn accepts_valid_dict_contract_and_lowers_to_mir() {
-    use zork_checker::lower_mir::lower_contract_to_mir;
     use zork_ir::mir::{MirStmt, MirType, MirValue};
     let src = r#"
 contract DictBook
@@ -252,7 +252,6 @@ contract BadAssignVal
 
 #[test]
 fn lowers_entity_field_defaults_into_init_with_overrides() {
-    use zork_checker::lower_mir::lower_contract_to_mir;
     use zork_ir::mir::{MirStmt, MirValue};
     let src = r#"
 contract Defaulted
@@ -308,8 +307,9 @@ contract App
     let mut main_prog = parse_source(main_src).unwrap();
     merge_imported_contracts(&mut main_prog.contracts[0], &lib_prog.contracts);
     let mods = check_program(&main_prog).unwrap();
-    assert_eq!(mods[0].entities.len(), 1);
-    assert_eq!(mods[0].entities[0].name, "SharedCfg");
+    let entities: Vec<_> = mods[0].metadata.records.iter().filter(|r| !r.is_resource).collect();
+    assert_eq!(entities.len(), 1);
+    assert_eq!(entities[0].name, "SharedCfg");
     assert_eq!(mods[0].events.len(), 1);
     assert_eq!(mods[0].events[0].name, "LibEvent");
 }
@@ -449,7 +449,7 @@ contract ViewAndAmount
 "#;
     let prog = parse_source(src).expect("parse failed");
     assert!(check_program(&prog).is_ok());
-    let mir = zork_checker::lower_mir::lower_contract_to_mir(&prog.contracts[0]);
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
     assert_eq!(mir.functions.len(), 1);
     let view = &mir.functions[0];
     assert_eq!(view.name, "balance_of");
@@ -482,7 +482,7 @@ contract HelperInline
 "#;
     let prog = parse_source(src).expect("parse ok");
     check_program(&prog).expect("check ok");
-    let mir = zork_checker::lower_mir::lower_contract_to_mir(&prog.contracts[0]);
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
     let charge = mir.functions.iter().find(|f| f.name == "charge").unwrap();
     let stmts = &charge.blocks[0].stmts;
     assert!(
@@ -814,11 +814,8 @@ contract BadFor
 }
 
 #[test]
-fn lowers_cfg_types_consts_roles_enums_and_signed_ints_to_mir_and_zir_meta() {
-    use zork_checker::check_program_with_meta;
-    use zork_checker::lower_mir::lower_contract_to_mir;
+fn lowers_cfg_types_consts_roles_enums_and_signed_ints_to_mir() {
     use zork_ir::mir::{MirBinOp, MirStmt, MirTerminator, MirType, MirValue};
-    use zork_ir::ZirInstr;
 
     let src = r#"
 contract ProdPatterns
@@ -862,19 +859,14 @@ contract ProdPatterns
     ensures cfg.count >= old(cfg.count)
 "#;
     let prog = parse_source(src).expect("parse ok");
-    let checked = check_program_with_meta(&prog).expect("check ok");
-    let (zir, meta) = &checked[0];
+    let mirs = check_program(&prog).expect("check ok");
+    let mir = &mirs[0];
 
-    assert_eq!(meta.consts.len(), 1);
-    assert_eq!(meta.roles.len(), 1);
-    assert_eq!(meta.enums.len(), 1);
-    assert_eq!(meta.helpers.len(), 1);
-    assert!(meta.action_meta[0].ensures.len() == 1);
-    assert!(zir.actions[0].effects.iter().any(|i| matches!(i, ZirInstr::Let { name, .. } if name == "bumped")));
-    assert!(zir.actions[0].effects.iter().any(|i| matches!(i, ZirInstr::If { .. })));
-    assert!(zir.actions[0].effects.iter().any(|i| matches!(i, ZirInstr::Ensure { .. })));
+    assert_eq!(mir.metadata.consts.len(), 1);
+    assert_eq!(mir.metadata.roles.len(), 1);
+    assert_eq!(mir.metadata.enums.len(), 1);
+    assert!(mir.metadata.action_ensures.get("step").is_some_and(|e| e.len() == 1));
 
-    let mir = lower_contract_to_mir(&prog.contracts[0]);
     let step = mir.functions.iter().find(|f| f.name == "step").unwrap();
 
     // Role Admin substituted into auth_check
@@ -1017,7 +1009,7 @@ contract SuffixedSeeds
 "#;
     let prog = parse_source(src).expect("parse ok");
     check_program(&prog).expect("check ok");
-    let mir = zork_checker::lower_mir::lower_contract_to_mir(&prog.contracts[0]);
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
     let seeds = mir.record_seeds.get("TypedVault").expect("TypedVault seeds must exist");
     use zork_ir::mir::MirValue;
     assert_eq!(
@@ -1094,7 +1086,6 @@ contract BadDecimalLit
 #[test]
 fn batch2_old_outside_ensures_rejected_and_warnings_emitted() {
     use zork_checker::check_metadata_warnings;
-    use zork_checker::lower_mir::lower_contract_to_mir;
     use zork_ir::mir::{MirStmt, MirValue};
     let bad_req = r#"
 contract BadOldReq
@@ -1109,8 +1100,8 @@ contract BadOldReq
     let prog = parse_source(bad_req).expect("parse ok");
     let errs = check_program(&prog).expect_err("old() in requires must be rejected");
     assert!(
-        errs.iter().any(|d| d.code == "E0205"),
-        "expected E0205 for old() in requires, got: {errs:?}"
+        errs.iter().any(|d| d.code == "E0223"),
+        "expected E0223 for old() in requires, got: {errs:?}"
     );
 
     let bad_body = r#"
@@ -1125,8 +1116,8 @@ contract BadOldBody
     let prog = parse_source(bad_body).expect("parse ok");
     let errs = check_program(&prog).expect_err("old() in body must be rejected");
     assert!(
-        errs.iter().any(|d| d.code == "E0205"),
-        "expected E0205 for old() in body, got: {errs:?}"
+        errs.iter().any(|d| d.code == "E0223"),
+        "expected E0223 for old() in body, got: {errs:?}"
     );
 
     let meta_warns = r#"
@@ -1246,5 +1237,936 @@ contract ExtCaller
     assert!(
         stmts.iter().any(|s| matches!(s, MirStmt::Assign { target: MirValue::Field { base, field }, .. } if base == "Ticket" && field == "id")),
         "expected Ticket.id initializer assign in MIR"
+    );
+}
+
+#[test]
+fn rejects_call_in_by_and_automated_clauses_without_expr_fallback() {
+    let by_call = r#"
+contract ByCall
+  helper is_allowed(addr: Address) -> Bool
+    return true
+  action run()
+    by is_allowed(caller)
+    does
+      let x = 1
+"#;
+    let prog = parse_source(by_call).expect("parse ok");
+    let errs = check_program(&prog).expect_err("by is_allowed(caller) must be rejected");
+    assert!(
+        errs.iter().any(|d| d.code == "E0224"),
+        "expected E0224 for call in by clause, got: {errs:?}"
+    );
+    // Even direct unchecked lowering must fail closed, never Local("expr").
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
+    let run = mir.functions.iter().find(|f| f.name == "run").unwrap();
+    assert_eq!(run.auth_check, Some(zork_ir::mir::MirValue::Bool(false)));
+
+    let auto_call = r#"
+contract AutoCall
+  helper is_ready() -> Bool
+    return true
+  action tick()
+    by anyone
+    automated every 60 when is_ready()
+    does
+      let x = 1
+"#;
+    let prog = parse_source(auto_call).expect("parse ok");
+    let errs = check_program(&prog).expect_err("automated when call must be rejected");
+    assert!(
+        errs.iter().any(|d| d.code == "E0224"),
+        "expected E0224 for call in automated when clause, got: {errs:?}"
+    );
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
+    let tick = mir.functions.iter().find(|f| f.name == "tick").unwrap();
+    assert_eq!(tick.automated_when, Some(zork_ir::mir::MirValue::Bool(false)));
+}
+
+#[test]
+fn control_flow_helper_let_rhs_precedes_subst_and_uses_captured_id() {
+    use zork_ir::mir::{MirBinOp, MirStmt, MirValue};
+    let src = r#"
+contract HelperShadow
+  entity Counter
+    val: u64 = 0
+  helper bump(x: u64) -> u64
+    if x > 0
+      let x = x + 1
+      return x
+    return 0
+  action go(c: mut Counter)
+    by anyone
+    does
+      c.val = bump(c.val)
+"#;
+    let prog = parse_source(src).expect("parse ok");
+    check_program(&prog).expect("check ok");
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
+    let go = mir.functions.iter().find(|f| f.name == "go").unwrap();
+    let stmts: Vec<&MirStmt> = go.blocks.iter().flat_map(|b| b.stmts.iter()).collect();
+    // Must compute c.val + 1 (not __tmp_h0_x + 1!).
+    let found_good_add = stmts.iter().any(|s| match s {
+        MirStmt::CheckedBinOp { dst, op: MirBinOp::Add, lhs, rhs, .. } => {
+            dst == "__tmp_h0_x"
+                && matches!(lhs, MirValue::Field { base, field } if base == "c" && field == "val")
+                && matches!(rhs, MirValue::Int(v) if v == "1")
+        }
+        _ => false,
+    });
+    assert!(
+        found_good_add,
+        "expected `__tmp_h0_x = c.val + 1` in MIR, got: {stmts:?}"
+    );
+}
+
+#[test]
+fn expr_and_stmt_call_value_checked_by_all_passes() {
+    // Decimal literal in Expr::Call.value -> E0222
+    let dec_src = r#"
+contract CallValDec
+  action go()
+    by anyone
+    does
+      let r = ext() value 1.5
+"#;
+    let prog = parse_source(dec_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("Expr::Call value 1.5 must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0222"),
+        "expected E0222 for decimal in Expr::Call value, got: {errs:?}"
+    );
+
+    // old(...) in Expr::Call.value -> E0223
+    let old_src = r#"
+contract CallValOld
+  entity Vault
+    bal: u64 = 0
+  action go(v: Vault)
+    by anyone
+    does
+      let r = ext() value old(v.bal)
+"#;
+    let prog = parse_source(old_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("Expr::Call value old() must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0223"),
+        "expected E0223 for old() in Expr::Call value, got: {errs:?}"
+    );
+
+    // div-by-zero in Expr::Call.value -> E0207
+    let div_src = r#"
+contract CallValDiv
+  action go()
+    by anyone
+    does
+      let r = ext() value (1 / 0)
+"#;
+    let prog = parse_source(div_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("Expr::Call value div zero must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0207"),
+        "expected E0207 for div-by-zero in Expr::Call value, got: {errs:?}"
+    );
+
+    // dict index mismatch in Expr::Call.value -> E0214
+    let dict_src = r#"
+contract CallValDict
+  entity Ledger
+    bals: Map<Address, u64>
+  action go(l: Ledger)
+    by anyone
+    does
+      let r = ext() value l.bals[123]
+"#;
+    let prog = parse_source(dict_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("Expr::Call value bad dict index must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0214"),
+        "expected E0214 for dict index mismatch in Expr::Call value, got: {errs:?}"
+    );
+
+    // decimal unit mismatch in Expr::Call.value -> E0204
+    let unit_src = r#"
+contract CallValUnit
+  action go(a: Amount<u128, decimals: 6>, b: Amount<u128, decimals: 18>)
+    by anyone
+    does
+      let r = ext() value (a + b)
+"#;
+    let prog = parse_source(unit_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("Expr::Call value unit mismatch must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0204"),
+        "expected E0204 for unit mismatch in Expr::Call value, got: {errs:?}"
+    );
+
+    // old(...) in Stmt::Call.value -> E0223
+    let stmt_old_src = r#"
+contract StmtCallValOld
+  entity Vault
+    bal: u64 = 0
+  action go(v: Vault)
+    by anyone
+    does
+      call ext() value old(v.bal)
+"#;
+    let prog = parse_source(stmt_old_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("Stmt::Call value old() must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0223"),
+        "expected E0223 for old() in Stmt::Call value, got: {errs:?}"
+    );
+}
+
+#[test]
+fn e0209_catches_privileged_ops_via_transitive_helpers() {
+    let src = r#"
+contract HelperMintEscalation
+  resource Coin
+    balance: u64 = 0
+  helper inner_mint(dst: mut Coin, amt: u64)
+    mint amt to dst
+  helper outer_mint(dst: mut Coin, amt: u64)
+    call inner_mint(dst, amt)
+  action free_mint(dst: mut Coin, amt: u64)
+    by anyone
+    does
+      call outer_mint(dst, amt)
+"#;
+    let prog = parse_source(src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("by anyone calling minting helper must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0209"),
+        "expected E0209 for transitive helper mint under by anyone, got: {errs:?}"
+    );
+}
+
+#[test]
+fn view_rejects_expr_calls_in_all_statement_positions() {
+    let cases = [
+        ("let r = ext()\n    return r", "let"),
+        ("return ext()", "return"),
+        ("ext()\n    return 0", "expr"),
+        ("if ext()\n      return 1\n    return 0", "if"),
+    ];
+    for (body, label) in cases {
+        let src = format!(
+            "contract BadView\n  view bad() -> u64\n    {body}\n"
+        );
+        let prog = parse_source(&src).expect("parse ok");
+        let errs = check_program(&prog)
+            .expect_err("Expr::Call in view must be rejected");
+        assert!(
+            errs.iter().any(|d| d.code == "E0206"),
+            "expected E0206 for Expr::Call in view ({label}), got: {errs:?}"
+        );
+    }
+
+    // Pure local helper in view is allowed, impure local helper is rejected.
+    let ok_src = r#"
+contract PureHelperView
+  helper double(x: u64) -> u64
+    return x + x
+  view get_double(x: u64) -> u64
+    return double(x)
+"#;
+    let prog = parse_source(ok_src).expect("parse ok");
+    check_program(&prog).expect("pure helper call in view should pass");
+
+    let bad_helper_src = r#"
+contract ImpureHelperView
+  entity State
+    val: u64 = 0
+  helper bump(s: mut State) -> u64
+    s.val = s.val + 1
+    return s.val
+  view bad(s: State) -> u64
+    return bump(s)
+"#;
+    let prog = parse_source(bad_helper_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("impure helper call in view must be rejected");
+    assert!(
+        errs.iter().any(|d| d.code == "E0206"),
+        "expected E0206 for impure helper call in view, got: {errs:?}"
+    );
+}
+
+#[test]
+fn helper_call_with_value_and_recursion_rejected() {
+    let val_src = r#"
+contract HelperVal
+  helper foo() -> u64
+    return 1
+  action go()
+    by anyone
+    does
+      let r = foo() value 10
+"#;
+    let prog = parse_source(val_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("helper call with value must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0225"),
+        "expected E0225 for helper call with value, got: {errs:?}"
+    );
+
+    let rec_src = r#"
+contract HelperRec
+  helper a(x: u64) -> u64
+    return b(x)
+  helper b(x: u64) -> u64
+    return a(x)
+  action go()
+    by anyone
+    does
+      let r = a(1)
+"#;
+    let prog = parse_source(rec_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("recursive helper cycle must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0226"),
+        "expected E0226 for recursive helper cycle, got: {errs:?}"
+    );
+}
+
+#[test]
+fn stmt_call_inlines_local_helper_in_mir() {
+    use zork_ir::mir::MirStmt;
+    let src = r#"
+contract StmtHelperInline
+  entity Counter
+    val: u64 = 0
+  helper add_one(c: mut Counter)
+    c.val = c.val + 1
+  action go(c: mut Counter)
+    by anyone
+    does
+      call add_one(c)
+"#;
+    let prog = parse_source(src).expect("parse ok");
+    check_program(&prog).expect("check ok");
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
+    let go = mir.functions.iter().find(|f| f.name == "go").unwrap();
+    let stmts: Vec<&MirStmt> = go.blocks.iter().flat_map(|b| b.stmts.iter()).collect();
+    assert!(
+        !stmts.iter().any(|s| matches!(s, MirStmt::ExternalCall { target, .. } if target == "add_one")),
+        "expected local helper Stmt::Call to be inlined, got: {stmts:?}"
+    );
+}
+
+#[test]
+fn role_and_const_reject_impure_call_clauses() {
+    let role_src = r#"
+contract RoleCallBypass
+  helper is_allowed(a: Address) -> bool
+    return true
+  role Admin = is_allowed(caller)
+  action go()
+    by Admin
+    does
+      return
+"#;
+    let prog = parse_source(role_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("role calling helper must fail with E0224");
+    assert!(
+        errs.iter().any(|d| d.code == "E0224"),
+        "expected E0224 for call in role declaration, got: {errs:?}"
+    );
+
+    let const_src = r#"
+contract ConstCallBypass
+  helper get_interval() -> u64
+    return 60
+  const INTERVAL: u64 = get_interval()
+  action tick()
+    by anyone
+    automated every INTERVAL
+    does
+      return
+"#;
+    let prog = parse_source(const_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("const calling helper must fail with E0224");
+    assert!(
+        errs.iter().any(|d| d.code == "E0224"),
+        "expected E0224 for call in const declaration, got: {errs:?}"
+    );
+}
+
+#[test]
+fn helper_inline_depth_boundary_8_vs_9() {
+    let chain8 = r#"
+contract Chain8
+  helper h1(x: u64) -> u64
+    return h2(x)
+  helper h2(x: u64) -> u64
+    return h3(x)
+  helper h3(x: u64) -> u64
+    return h4(x)
+  helper h4(x: u64) -> u64
+    return h5(x)
+  helper h5(x: u64) -> u64
+    return h6(x)
+  helper h6(x: u64) -> u64
+    return h7(x)
+  helper h7(x: u64) -> u64
+    return h8(x)
+  helper h8(x: u64) -> u64
+    return x + 1
+  action go()
+    by anyone
+    does
+      let r = h1(1)
+"#;
+    let prog = parse_source(chain8).expect("parse ok");
+    check_program(&prog).expect("depth 8 helper chain should be accepted");
+
+    let chain9 = r#"
+contract Chain9
+  helper h1(x: u64) -> u64
+    return h2(x)
+  helper h2(x: u64) -> u64
+    return h3(x)
+  helper h3(x: u64) -> u64
+    return h4(x)
+  helper h4(x: u64) -> u64
+    return h5(x)
+  helper h5(x: u64) -> u64
+    return h6(x)
+  helper h6(x: u64) -> u64
+    return h7(x)
+  helper h7(x: u64) -> u64
+    return h8(x)
+  helper h8(x: u64) -> u64
+    return h9(x)
+  helper h9(x: u64) -> u64
+    return x + 1
+  action go()
+    by anyone
+    does
+      let r = h1(1)
+"#;
+    let prog = parse_source(chain9).expect("parse ok");
+    let errs = check_program(&prog).expect_err("depth 9 helper chain must fail with E0226");
+    assert!(
+        errs.iter().any(|d| d.code == "E0226"),
+        "expected E0226 for depth 9 helper chain, got: {errs:?}"
+    );
+}
+
+#[test]
+fn expr_call_value_privileged_helper_and_view_stmt_call() {
+    let priv_in_val = r#"
+contract PrivInCallValue
+  entity Vault
+    supply: Token = 0
+  helper sneaky_mint(v: mut Vault) -> u64
+    mint 1 to v.supply
+    return 1
+  action go(v: mut Vault)
+    by anyone
+    does
+      let r = ext() value sneaky_mint(v)
+"#;
+    let prog = parse_source(priv_in_val).expect("parse ok");
+    let errs = check_program(&prog).expect_err("privileged helper in Call.value must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0209"),
+        "expected E0209 for privileged helper in Expr::Call value, got: {errs:?}"
+    );
+
+    let view_stmt_call = r#"
+contract ViewStmtCall
+  helper pure_h(x: u64) -> u64
+    return x + 1
+  view get(x: u64) -> u64
+    call pure_h(x)
+    return x
+"#;
+    let prog = parse_source(view_stmt_call).expect("parse ok");
+    let errs = check_program(&prog).expect_err("Stmt::Call in view must fail with E0206");
+    assert!(
+        errs.iter().any(|d| d.code == "E0206"),
+        "expected E0206 for Stmt::Call in view, got: {errs:?}"
+    );
+}
+
+#[test]
+fn mir_preserves_structured_custom_errors_and_plain_reverts() {
+    use zork_ir::mir::{MirStmt, MirTerminator, MirValue};
+    let src = r#"contract ErrorDemo
+  version 1
+
+  error ZeroAmount("amount must be positive")
+  error InsufficientBalance(available: u64, needed: u64)
+
+  action withdraw(available: u64, needed: u64)
+    by anyone
+    requires needed > 0 else ZeroAmount
+    requires available >= needed else InsufficientBalance(available, needed)
+    does
+      if needed == 99
+        fail InsufficientBalance(available, needed)
+      if needed == 100
+        fail "legacy plain error"
+"#;
+    let prog = zork_syntax::parse_source(src).expect("parse ok");
+    check_program(&prog).expect("check ok");
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
+    let fn_withdraw = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "withdraw")
+        .expect("withdraw fn");
+
+    let reqs: Vec<_> = fn_withdraw.blocks[0]
+        .stmts
+        .iter()
+        .filter_map(|s| match s {
+            MirStmt::Require { reason, error, .. } => Some((reason.clone(), error.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].0.as_deref(), Some("ZeroAmount"));
+    assert_eq!(
+        reqs[0].1,
+        Some(zork_ir::mir::MirErrorRef {
+            name: "ZeroAmount".into(),
+            args: vec![],
+        })
+    );
+    assert_eq!(reqs[1].0.as_deref(), Some("InsufficientBalance"));
+    assert_eq!(
+        reqs[1].1,
+        Some(zork_ir::mir::MirErrorRef {
+            name: "InsufficientBalance".into(),
+            args: vec![MirValue::Local("available".into()), MirValue::Local("needed".into())],
+        })
+    );
+
+    assert!(fn_withdraw.blocks.iter().any(|b| matches!(
+        &b.terminator,
+        MirTerminator::RevertError(e)
+            if e.name == "InsufficientBalance"
+                && e.args == vec![MirValue::Local("available".into()), MirValue::Local("needed".into())]
+    )));
+    assert!(fn_withdraw.blocks.iter().any(|b| matches!(
+        &b.terminator,
+        MirTerminator::Revert(msg) if msg == "legacy plain error"
+    )));
+}
+
+#[test]
+fn mir_lazily_evaluates_nontrivial_require_error_args() {
+    use zork_ir::mir::{MirBinOp, MirStmt, MirTerminator};
+    let src = r#"contract LazyErrDemo
+  version 1
+
+  error Deficit(missing: u64)
+
+  action spend(balance: u64, amount: u64)
+    by anyone
+    requires balance >= amount else Deficit(amount - balance)
+    does
+      let _x = balance
+"#;
+    let prog = zork_syntax::parse_source(src).expect("parse ok");
+    check_program(&prog).expect("check ok");
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
+    let fn_spend = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "spend")
+        .expect("spend fn");
+
+    // Entry block must branch on the require condition without eagerly evaluating `amount - balance`.
+    assert!(
+        !fn_spend.blocks[0]
+            .stmts
+            .iter()
+            .any(|s| matches!(s, MirStmt::CheckedBinOp { op: MirBinOp::Sub, .. })),
+        "entry block must not eagerly evaluate error arg `amount - balance`: {:?}",
+        fn_spend.blocks[0].stmts
+    );
+    let else_bb = match fn_spend.blocks[0].terminator {
+        MirTerminator::Branch { else_bb, .. } => else_bb,
+        ref other => panic!("expected Branch terminator for lazy require error, got {other:?}"),
+    };
+    let err_block = fn_spend
+        .blocks
+        .iter()
+        .find(|b| b.id == else_bb)
+        .expect("else block");
+    assert!(
+        err_block
+            .stmts
+            .iter()
+            .any(|s| matches!(s, MirStmt::CheckedBinOp { op: MirBinOp::Sub, .. })),
+        "error arg `amount - balance` must be lowered inside else block: {:?}",
+        err_block.stmts
+    );
+    assert!(
+        matches!(&err_block.terminator, MirTerminator::RevertError(e) if e.name == "Deficit"),
+        "else block must terminate with RevertError(Deficit), got {:?}",
+        err_block.terminator
+    );
+}
+
+#[test]
+fn contextual_keywords_parse_in_expressions() {
+    for kw in ["from", "to", "mint", "transfer", "burn", "by"] {
+        let src = format!(
+            "contract KwExpr\n  view echo() -> u64\n    let {kw} = 1\n    return {kw}\n"
+        );
+        let prog = parse_source(&src)
+            .unwrap_or_else(|e| panic!("failed to parse contextual keyword '{kw}' in expr: {e:?}"));
+        check_program(&prog)
+            .unwrap_or_else(|e| panic!("failed to check contextual keyword '{kw}' in expr: {e:?}"));
+    }
+}
+
+#[test]
+fn rejects_immutable_let_reassignment_and_mut_shadow() {
+    let immut_src = r#"
+contract ImmutLet
+  action go()
+    by anyone
+    does
+      let x = 1
+      x = 2
+"#;
+    let prog = parse_source(immut_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("reassigning immutable let must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0205" && d.message.contains("immutable local 'x'")),
+        "expected E0205 for immutable let reassignment, got: {errs:?}"
+    );
+
+    let shadow_src = r#"
+contract ShadowMutLet
+  action go()
+    by anyone
+    does
+      let mut x = 1
+      x = 2
+      let x = 3
+      x = 4
+"#;
+    let prog = parse_source(shadow_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("shadowing let mut with immutable let must reject reassignment");
+    assert!(
+        errs.iter().any(|d| d.code == "E0205" && d.message.contains("immutable local 'x'")),
+        "expected E0205 for reassigned shadowed immutable local 'x', got: {errs:?}"
+    );
+
+    let mut_ok_src = r#"
+contract MutLetOk
+  action go()
+    by anyone
+    does
+      let mut x = 1
+      x = 2
+"#;
+    let prog = parse_source(mut_ok_src).expect("parse ok");
+    check_program(&prog).expect("reassigning let mut should pass");
+}
+
+#[test]
+fn rejects_invalid_assignment_lvalue() {
+    let src = r#"
+contract BadLValue
+  action go()
+    by anyone
+    does
+      1 = 2
+"#;
+    let prog = parse_source(src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("1 = 2 must be rejected");
+    assert!(
+        errs.iter().any(|d| d.code == "E0205" && d.message.contains("invalid assignment target")),
+        "expected E0205 for invalid assignment target, got: {errs:?}"
+    );
+}
+
+#[test]
+fn validate_implements_checks_param_types_generics_decimals_and_action_ret_ty() {
+    // Mismatched action param type
+    let bad_action_param = r#"
+interface IToken
+  action transfer(to: Address, amount: u64)
+
+contract MyToken implements IToken
+  action transfer(to: Address, amount: bool)
+    by anyone
+    does
+      let _x = to
+"#;
+    let prog = parse_source(bad_action_param).expect("parse ok");
+    let errs = check_program(&prog).expect_err("mismatched action param type must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0219" && d.message.contains("parameter 2")),
+        "expected E0219 for mismatched action param type, got: {errs:?}"
+    );
+
+    // Mismatched view param decimals
+    let bad_view_decimals = r#"
+interface IPriced
+  view quote(amount: Amount<u128, decimals: 6>) -> u64
+
+contract Priced implements IPriced
+  view quote(amount: Amount<u128, decimals: 18>) -> u64
+    return 1
+"#;
+    let prog = parse_source(bad_view_decimals).expect("parse ok");
+    let errs = check_program(&prog).expect_err("mismatched view param decimals must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0219" && d.message.contains("decimals")),
+        "expected E0219 for mismatched view param decimals, got: {errs:?}"
+    );
+
+    // Mismatched action ret_ty (expects u64, has none)
+    let bad_action_ret_missing = r#"
+interface IReturning
+  action compute(x: u64) -> u64
+
+contract MissingRet implements IReturning
+  action compute(x: u64)
+    by anyone
+    does
+      let _x = x
+"#;
+    let prog = parse_source(bad_action_ret_missing).expect("parse ok");
+    let errs = check_program(&prog).expect_err("missing action ret_ty must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0219" && d.message.contains("no return type")),
+        "expected E0219 for missing action ret_ty, got: {errs:?}"
+    );
+
+    // Mismatched action ret_ty (wrong type)
+    let bad_action_ret_type = r#"
+interface IReturning
+  action compute(x: u64) -> u64
+
+contract WrongRet implements IReturning
+  action compute(x: u64) -> bool
+    by anyone
+    does
+      return true
+"#;
+    let prog = parse_source(bad_action_ret_type).expect("parse ok");
+    let errs = check_program(&prog).expect_err("wrong action ret_ty must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0219" && d.message.contains("returns 'bool'")),
+        "expected E0219 for wrong action ret_ty, got: {errs:?}"
+    );
+}
+
+#[test]
+fn scalar_local_does_not_leak_record_fields_when_shadowing() {
+    // When `v` (record Vault with balances: Map<Address, u64>) is shadowed by scalar `let v = 1`,
+    // `v` must be removed from `env.record_vars` so `v.balances[123]` does NOT falsely resolve
+    // to Vault's `Map<Address, u64>` and emit E0214 for key type mismatch.
+    let src = r#"
+contract ScalarShadow
+  entity Vault
+    balances: Map<Address, u64>
+  entity Other
+    val: u64 = 0
+  action go(v: mut Vault, who: Address)
+    by anyone
+    does
+      let _y = v.balances[who]
+      let v = 1
+      let _z = v.balances[123]
+"#;
+    let prog = parse_source(src).expect("parse ok");
+    check_program(&prog).expect("scalar local shadowing Vault must not leak Vault.balances map type");
+
+    // And before shadowing, wrong key type on Vault.balances MUST still fail with E0214.
+    let bad_src = r#"
+contract ScalarShadowBad
+  entity Vault
+    balances: Map<Address, u64>
+  action go(v: mut Vault)
+    by anyone
+    does
+      let _y = v.balances[123]
+"#;
+    let bad_prog = parse_source(bad_src).expect("parse ok");
+    let errs = check_program(&bad_prog).expect_err("wrong map key type before shadow must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0214"),
+        "expected E0214 for wrong map key type, got: {errs:?}"
+    );
+}
+
+#[test]
+fn branch_shadow_preserves_outer_mut_and_for_var_is_immutable() {
+    let branch_src = r#"
+contract BranchShadow
+  action go(cond: bool)
+    by anyone
+    does
+      let mut x = 1
+      if cond
+        let x = 2
+      x = 3
+"#;
+    let prog = parse_source(branch_src).expect("parse ok");
+    check_program(&prog).expect("immutable shadow inside if branch must not poison outer let mut");
+
+    let for_shadow_src = r#"
+contract ForShadowMut
+  action go()
+    by anyone
+    does
+      let mut i = 0
+      for i in 4
+        i = 2
+"#;
+    let prog = parse_source(for_shadow_src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("for loop var shadowing let mut must be immutable");
+    assert!(
+        errs.iter().any(|d| d.code == "E0205" && d.message.contains("immutable local 'i'")),
+        "expected E0205 for reassigning for loop variable 'i', got: {errs:?}"
+    );
+}
+
+#[test]
+fn p2_enum_variant_bitwise_array_and_match_lower_cleanly_to_mir() {
+    use zork_ir::mir::{MirBinOp, MirStmt, MirTerminator, MirValue};
+
+    let src = r#"
+contract P2Features
+  enum Status
+    Open
+    Closed
+  entity State
+    arr: Array<u64, 3>
+    status: Status = Status::Open
+  action go(s: mut State, x: u64, y: u64) -> u64
+    by anyone
+    does
+      s.arr = [10, 20, 30]
+      let masked = ~((x & y) | (x ^ y))
+      let shifted = (masked << 1) >> 2
+      let mut out = shifted
+      match s.status
+        Status::Open ->
+          out = 1
+        Status.Closed ->
+          out = 2
+        _ ->
+          out = 0
+      return out
+"#;
+    let prog = parse_source(src).expect("parse ok");
+    check_program(&prog).expect("checker must accept P2 features");
+    let mir = lower_contract_to_mir(&prog.contracts[0]);
+    let func = mir.functions.iter().find(|f| f.name == "go").expect("go fn");
+
+    // Array literal lowered to 3 indexed assignments
+    let index_assigns = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .filter(|st| matches!(st, MirStmt::Assign { target: MirValue::Index { .. }, .. }))
+        .count();
+    assert_eq!(index_assigns, 3, "expected 3 indexed assigns for [10, 20, 30]");
+
+    // Match lowered to Branch terminators with Eq comparisons
+    let branch_eq_count = func
+        .blocks
+        .iter()
+        .filter(|b| {
+            matches!(
+                &b.terminator,
+                MirTerminator::Branch {
+                    cond: MirValue::Binary { op: MirBinOp::Eq, .. },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(branch_eq_count, 2, "expected 2 match branch comparisons");
+}
+
+#[test]
+fn match_rejects_unknown_enum_variant_type() {
+    let src = r#"
+contract BadMatch
+  action go(x: u64)
+    by anyone
+    does
+      match x
+        NoSuchEnum::A ->
+          return
+"#;
+    let prog = parse_source(src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("unknown enum in match must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0215"),
+        "expected E0215 for unknown enum in match pattern, got: {errs:?}"
+    );
+}
+
+#[test]
+fn match_rejects_unknown_variant_of_valid_enum() {
+    let src = r#"
+contract BadVariantMatch
+  enum Status
+    Open
+    Closed
+  action go(s: Status)
+    by anyone
+    does
+      match s
+        Status::Bogus ->
+          return
+"#;
+    let prog = parse_source(src).expect("parse ok");
+    let errs = check_program(&prog).expect_err("unknown variant of valid enum must fail");
+    assert!(
+        errs.iter().any(|d| d.code == "E0215" && d.message.contains("Bogus")),
+        "expected E0215 mentioning 'Bogus', got: {errs:?}"
+    );
+}
+
+#[test]
+fn match_lowers_to_conditional_if_in_zir() {
+    let src = r#"
+contract MatchZir
+  enum Status
+    Open
+    Closed
+  action go(s: Status) -> u64
+    by anyone
+    does
+      let mut out = 0
+      match s
+        Status::Open ->
+          out = 1
+        Status::Closed ->
+          out = 2
+        _ ->
+          out = 3
+      return out
+"#;
+    let prog = parse_source(src).expect("parse ok");
+    let mirs = check_program(&prog).expect("checker must accept valid match");
+    let go = mirs[0]
+        .functions
+        .iter()
+        .find(|f| f.name == "go")
+        .expect("go action");
+    // Must branch across arms via MirTerminator::Branch, NOT unconditionally flatten assigns.
+    let branches = go
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.terminator, zork_ir::mir::MirTerminator::Branch { .. }))
+        .count();
+    assert!(
+        branches >= 2,
+        "expected >= 2 MirTerminator::Branch blocks for match arms, got {branches}"
     );
 }

@@ -3,7 +3,7 @@
 //! 2. Compile-time Checks-Effects-Interactions (CEI) / reentrancy analysis
 //! 3. Linear Move-style resource safety (no implicit double-consume / drop)
 //! 4. Domain unit consistency (`Amount<T, decimals: N>`)
-//! 5. Lowering verified AST -> `ZirModule` + `ZirMetadata`
+//! 5. Lowering verified AST -> `MirModule`
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,21 +11,15 @@ pub mod lower_mir;
 pub mod security;
 
 use zork_diagnostics::{Diagnostic, Severity};
-use zork_ir::*;
+use zork_ir::mir::MirModule;
 use zork_syntax::ast::*;
 
-pub fn check_program(program: &Program) -> Result<Vec<ZirModule>, Vec<Diagnostic>> {
-    check_program_with_meta(program).map(|pairs| pairs.into_iter().map(|(m, _)| m).collect())
-}
-
-pub fn check_program_with_meta(
-    program: &Program,
-) -> Result<Vec<(ZirModule, ZirMetadata)>, Vec<Diagnostic>> {
+pub fn check_program(program: &Program) -> Result<Vec<MirModule>, Vec<Diagnostic>> {
     let mut modules = Vec::new();
     let mut diags = Vec::new();
     for contract in &program.contracts {
         match check_contract_inner(contract, Some(&program.interfaces)) {
-            Ok(pair) => modules.push(pair),
+            Ok(mir) => modules.push(mir),
             Err(mut errs) => diags.append(&mut errs),
         }
     }
@@ -129,7 +123,12 @@ fn expr_references_any_ident(expr: &Expr, names: &HashSet<&str>) -> bool {
         Expr::Binary { left, right, .. } => {
             expr_references_any_ident(left, names) || expr_references_any_ident(right, names)
         }
-        Expr::Not(inner, _) | Expr::Old(inner, _) => expr_references_any_ident(inner, names),
+        Expr::Not(inner, _) | Expr::BitNot(inner, _) | Expr::Old(inner, _) => {
+            expr_references_any_ident(inner, names)
+        }
+        Expr::ArrayLiteral { elements, .. } => {
+            elements.iter().any(|e| expr_references_any_ident(e, names))
+        }
         Expr::Call { args, value, .. } => {
             args.iter().any(|a| expr_references_any_ident(a, names))
                 || value
@@ -149,31 +148,20 @@ fn expr_references_any_ident(expr: &Expr, names: &HashSet<&str>) -> bool {
     }
 }
 
-pub fn check_contract(contract: &Contract) -> Result<ZirModule, Vec<Diagnostic>> {
-    check_contract_with_meta(contract).map(|(m, _)| m)
-}
-
-pub fn check_contract_with_meta(
-    contract: &Contract,
-) -> Result<(ZirModule, ZirMetadata), Vec<Diagnostic>> {
+pub fn check_contract(contract: &Contract) -> Result<MirModule, Vec<Diagnostic>> {
     check_contract_inner(contract, None)
 }
 
 fn check_contract_inner(
     contract: &Contract,
     interfaces: Option<&[InterfaceDecl]>,
-) -> Result<(ZirModule, ZirMetadata), Vec<Diagnostic>> {
+) -> Result<MirModule, Vec<Diagnostic>> {
     let mut diags = Vec::new();
-    let mut entities = Vec::new();
-    let mut resources = Vec::new();
     let mut resource_names = HashSet::new();
     let mut entity_names = HashSet::new();
+    let mut record_names = HashSet::new();
     let mut singleton_entity_names = HashSet::new();
-    let mut events = Vec::new();
     let mut event_param_counts: HashMap<String, usize> = HashMap::new();
-    let mut invariants = Vec::new();
-    let mut init_decl_zir: Option<ZirInit> = None;
-    let mut actions = Vec::new();
 
     // Scoped metadata tables (never collide across different records)
     let mut scoped_decimals: HashMap<(String, String), u8> = HashMap::new();
@@ -185,6 +173,7 @@ fn check_contract_inner(
     let mut const_types: HashMap<String, TypeExpr> = HashMap::new();
     let mut const_int_values: HashMap<String, u64> = HashMap::new();
     let mut enum_names: HashSet<String> = HashSet::new();
+    let mut enum_variants: HashMap<String, HashSet<String>> = HashMap::new();
     let mut helper_ret_types: HashMap<String, TypeExpr> = HashMap::new();
 
     // Validate typed integer literal bounds across the contract (E0221)
@@ -199,12 +188,6 @@ fn check_contract_inner(
     let mut seen_errors: HashSet<String> = HashSet::new();
     let mut seen_callables: HashSet<String> = HashSet::new();
     let mut seen_helpers: HashSet<String> = HashSet::new();
-
-    let mut meta = ZirMetadata {
-        upgradeable: contract.upgradeable.as_ref().map(fmt_expr),
-        implements: contract.implements.clone(),
-        ..Default::default()
-    };
 
     // First pass: collect declarations, duplicates, fields, consts, roles, enums, events, helpers
     for item in &contract.items {
@@ -222,6 +205,17 @@ fn check_contract_inner(
                     });
                 }
                 security::check_expr_security(&c.value, &c.name, &mut diags);
+                if let Err(msg) = lower_mir::validate_pure_clause_expr(&c.value) {
+                    diags.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "E0224",
+                        message: format!(
+                            "unsupported expression in `const {}`: {msg}",
+                            c.name
+                        ),
+                        span: c.value.span(),
+                    });
+                }
                 const_types.insert(c.name.clone(), c.ty.clone());
                 if let Expr::Int(v, _) = &c.value {
                     let (digits, _) = zork_ir::mir::split_int_suffix(v);
@@ -229,11 +223,6 @@ fn check_contract_inner(
                         const_int_values.insert(c.name.clone(), n);
                     }
                 }
-                meta.consts.push(ZirConst {
-                    name: c.name.clone(),
-                    ty: fmt_type_expr(&c.ty),
-                    value: fmt_expr(&c.value),
-                });
             }
             ContractItem::Role(r) => {
                 if !seen_roles.insert(r.name.clone()) {
@@ -247,10 +236,17 @@ fn check_contract_inner(
                         span: r.span,
                     });
                 }
-                meta.roles.push(ZirRole {
-                    name: r.name.clone(),
-                    target: fmt_expr(&r.target),
-                });
+                if let Err(msg) = lower_mir::validate_pure_clause_expr(&r.target) {
+                    diags.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "E0224",
+                        message: format!(
+                            "unsupported expression in `role {}`: {msg}",
+                            r.name
+                        ),
+                        span: r.target.span(),
+                    });
+                }
             }
             ContractItem::Enum(e) => {
                 if !seen_types.insert(e.name.clone()) {
@@ -265,10 +261,10 @@ fn check_contract_inner(
                     });
                 }
                 enum_names.insert(e.name.clone());
-                meta.enums.push(ZirEnum {
-                    name: e.name.clone(),
-                    variants: e.variants.clone(),
-                });
+                enum_variants.insert(
+                    e.name.clone(),
+                    e.variants.iter().cloned().collect(),
+                );
             }
             ContractItem::Entity(e) => {
                 if !seen_types.insert(e.name.clone()) {
@@ -283,10 +279,10 @@ fn check_contract_inner(
                     });
                 }
                 entity_names.insert(e.name.clone());
+                record_names.insert(e.name.clone());
                 if e.is_singleton {
                     singleton_entity_names.insert(e.name.clone());
                 }
-                let mut fields = Vec::new();
                 for f in &e.fields {
                     validate_dict_type(&f.ty, &mut diags);
                     record_field_types.insert((e.name.clone(), f.name.clone()), f.ty.clone());
@@ -304,15 +300,7 @@ fn check_contract_inner(
                     if let Some(d) = f.ty.decimals {
                         scoped_decimals.insert((e.name.clone(), f.name.clone()), d);
                     }
-                    meta.field_meta.push(build_field_meta(&e.name, f, &enum_names));
-                    fields.push(ZirField {
-                        name: f.name.clone(),
-                        ty: f.ty.name.clone(),
-                        decimals: f.ty.decimals,
-                        default: f.default.as_ref().map(fmt_expr),
-                    });
                 }
-                entities.push(ZirRecord { name: e.name.clone(), is_resource: false, fields });
             }
             ContractItem::Resource(r) => {
                 if !seen_types.insert(r.name.clone()) {
@@ -327,7 +315,7 @@ fn check_contract_inner(
                     });
                 }
                 resource_names.insert(r.name.clone());
-                let mut fields = Vec::new();
+                record_names.insert(r.name.clone());
                 let mut res_amt_dec = None;
                 for f in &r.fields {
                     validate_dict_type(&f.ty, &mut diags);
@@ -349,18 +337,10 @@ fn check_contract_inner(
                             res_amt_dec = Some(d);
                         }
                     }
-                    meta.field_meta.push(build_field_meta(&r.name, f, &enum_names));
-                    fields.push(ZirField {
-                        name: f.name.clone(),
-                        ty: f.ty.name.clone(),
-                        decimals: f.ty.decimals,
-                        default: f.default.as_ref().map(fmt_expr),
-                    });
                 }
                 if let Some(d) = res_amt_dec {
                     resource_balance_decimals.insert(r.name.clone(), d);
                 }
-                resources.push(ZirRecord { name: r.name.clone(), is_resource: true, fields });
             }
             ContractItem::Struct(s) => {
                 if !seen_types.insert(s.name.clone()) {
@@ -374,6 +354,7 @@ fn check_contract_inner(
                         span: s.span,
                     });
                 }
+                record_names.insert(s.name.clone());
                 for f in &s.fields {
                     validate_dict_type(&f.ty, &mut diags);
                     record_field_types.insert((s.name.clone(), f.name.clone()), f.ty.clone());
@@ -391,7 +372,6 @@ fn check_contract_inner(
                     if let Some(d) = f.ty.decimals {
                         scoped_decimals.insert((s.name.clone(), f.name.clone()), d);
                     }
-                    meta.field_meta.push(build_field_meta(&s.name, f, &enum_names));
                 }
             }
             ContractItem::Event(ev) => {
@@ -419,19 +399,6 @@ fn check_contract_inner(
                     });
                 }
                 event_param_counts.insert(ev.name.clone(), ev.params.len());
-                events.push(ZirEvent {
-                    name: ev.name.clone(),
-                    fields: ev
-                        .params
-                        .iter()
-                        .map(|p| ZirField {
-                            name: p.name.clone(),
-                            ty: p.ty.name.clone(),
-                            decimals: p.ty.decimals,
-                            default: None,
-                        })
-                        .collect(),
-                });
             }
             ContractItem::Error(err) => {
                 if !seen_errors.insert(err.name.clone()) {
@@ -490,10 +457,6 @@ fn check_contract_inner(
             }
             ContractItem::Invariant(inv) => {
                 security::check_expr_security(&inv.condition, &inv.name, &mut diags);
-                invariants.push(ZirInvariant {
-                    name: inv.name.clone(),
-                    condition: fmt_expr(&inv.condition),
-                });
             }
             ContractItem::Init(_) => {}
         }
@@ -514,6 +477,8 @@ fn check_contract_inner(
         const_types: &const_types,
         const_int_values: &const_int_values,
         enum_names: &enum_names,
+        enum_variants: &enum_variants,
+        record_names: &record_names,
         helper_ret_types: &helper_ret_types,
         locals: HashMap::new(),
         record_vars: HashMap::new(),
@@ -521,6 +486,7 @@ fn check_contract_inner(
         local_type_exprs: HashMap::new(),
         var_decimals: HashMap::new(),
         mut_locals: HashSet::new(),
+        immut_locals: HashSet::new(),
     };
     for name in entity_names.iter().chain(resource_names.iter()) {
         base_env.record_vars.insert(name.clone(), name.clone());
@@ -540,6 +506,18 @@ fn check_contract_inner(
         }
     }
 
+    let privileged_helpers = security::compute_privileged_helpers(contract);
+    let helper_names: HashSet<String> = contract
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ContractItem::Helper(h) => Some(h.name.clone()),
+            _ => None,
+        })
+        .collect();
+    let pure_helpers = compute_pure_helpers(contract, &helper_names);
+    check_helper_calls_in_contract(contract, &helper_names, &mut diags);
+
     // Second pass: check helpers, init, actions, views recursively
     for item in &contract.items {
         match item {
@@ -548,15 +526,12 @@ fn check_contract_inner(
                 let mut helper_env = base_env.clone();
                 let mut mut_params = HashSet::new();
                 let mut immut_params = HashSet::new();
-                let mut zir_params = Vec::new();
                 for p in &helper.params {
                     bind_param_env(
                         p,
-                        &resource_names,
                         &mut helper_env,
                         &mut mut_params,
                         &mut immut_params,
-                        &mut zir_params,
                         &mut diags,
                     );
                 }
@@ -571,14 +546,9 @@ fn check_contract_inner(
                     &immut_params,
                     &mut saw_interaction,
                     &mut destroyed,
+                    &pure_helpers,
                     &mut diags,
                 );
-                meta.helpers.push(ZirHelper {
-                    name: helper.name.clone(),
-                    params: zir_params,
-                    ret_ty: helper.ret_ty.as_ref().map(fmt_type_expr),
-                    effects: lower_stmts_to_zir(&helper.body),
-                });
             }
             ContractItem::Init(init_decl) => {
                 security::check_init_security(init_decl, &mut diags);
@@ -591,15 +561,12 @@ fn check_contract_inner(
                 let mut init_env = base_env.clone();
                 let mut mut_params = HashSet::new();
                 let mut immut_params = HashSet::new();
-                let mut init_params = Vec::new();
                 for p in &init_decl.params {
                     bind_param_env(
                         p,
-                        &resource_names,
                         &mut init_env,
                         &mut mut_params,
                         &mut immut_params,
-                        &mut init_params,
                         &mut diags,
                     );
                 }
@@ -618,16 +585,16 @@ fn check_contract_inner(
                     &immut_params,
                     &mut saw_interaction,
                     &mut destroyed,
+                    &pure_helpers,
                     &mut diags,
                 );
-                init_decl_zir = Some(ZirInit {
-                    params: init_params,
-                    requires: init_decl.requires.iter().map(|r| fmt_expr(&r.condition)).collect(),
-                    effects: lower_stmts_to_zir(&init_decl.body),
-                });
             }
             ContractItem::Action(action) => {
-                security::check_action_security(action, &mut diags);
+                security::check_action_security_with_helpers(
+                    action,
+                    &privileged_helpers,
+                    &mut diags,
+                );
                 check_duplicate_singleton_params(
                     &action.name,
                     &action.params,
@@ -635,11 +602,21 @@ fn check_contract_inner(
                     &mut diags,
                 );
                 // Rule 1: Mandatory `by` authorization clause
-                let auth = match &action.by {
-                    Some(AuthClause::Caller) => "caller".to_string(),
-                    Some(AuthClause::Anyone) => "anyone".to_string(),
-                    Some(AuthClause::Owner) => "owner".to_string(),
-                    Some(AuthClause::Expr(e)) => fmt_expr(e),
+                match &action.by {
+                    Some(AuthClause::Caller | AuthClause::Anyone | AuthClause::Owner) => {}
+                    Some(AuthClause::Expr(e)) => {
+                        if let Err(msg) = lower_mir::validate_pure_clause_expr(e) {
+                            diags.push(Diagnostic {
+                                severity: Severity::Error,
+                                code: "E0224",
+                                message: format!(
+                                    "unsupported expression in `by` clause of action '{}': {msg}",
+                                    action.name
+                                ),
+                                span: e.span(),
+                            });
+                        }
+                    }
                     None => {
                         diags.push(Diagnostic {
                             severity: Severity::Error,
@@ -650,22 +627,18 @@ fn check_contract_inner(
                             ),
                             span: action.span,
                         });
-                        "missing".to_string()
                     }
-                };
+                }
 
                 let mut act_env = base_env.clone();
                 let mut mut_params = HashSet::new();
                 let mut immut_params = HashSet::new();
-                let mut zir_params = Vec::new();
                 for p in &action.params {
                     bind_param_env(
                         p,
-                        &resource_names,
                         &mut act_env,
                         &mut mut_params,
                         &mut immut_params,
-                        &mut zir_params,
                         &mut diags,
                     );
                 }
@@ -675,9 +648,31 @@ fn check_contract_inner(
                     check_expr_decimals(&req.condition, &act_env, &action.name, &mut diags);
                 }
                 if let Some(auto) = &action.automated {
+                    if let Err(msg) = lower_mir::validate_pure_clause_expr(&auto.interval) {
+                        diags.push(Diagnostic {
+                            severity: Severity::Error,
+                            code: "E0224",
+                            message: format!(
+                                "unsupported expression in `automated every` clause of action '{}': {msg}",
+                                action.name
+                            ),
+                            span: auto.interval.span(),
+                        });
+                    }
                     check_expr_dict_indexes(&auto.interval, &act_env, &mut diags);
                     check_expr_decimals(&auto.interval, &act_env, &action.name, &mut diags);
                     if let Some(cond) = &auto.condition {
+                        if let Err(msg) = lower_mir::validate_pure_clause_expr(cond) {
+                            diags.push(Diagnostic {
+                                severity: Severity::Error,
+                                code: "E0224",
+                                message: format!(
+                                    "unsupported expression in `automated when` clause of action '{}': {msg}",
+                                    action.name
+                                ),
+                                span: cond.span(),
+                            });
+                        }
                         check_expr_dict_indexes(cond, &act_env, &mut diags);
                         check_expr_decimals(cond, &act_env, &action.name, &mut diags);
                     }
@@ -694,6 +689,7 @@ fn check_contract_inner(
                     &immut_params,
                     &mut saw_interaction,
                     &mut destroyed,
+                    &pure_helpers,
                     &mut diags,
                 );
 
@@ -736,30 +732,6 @@ fn check_contract_inner(
                         check_expr_decimals(arg, &act_env, &action.name, &mut diags);
                     }
                 }
-
-                let mut effects = lower_stmts_to_zir(&action.body);
-                for ens in &action.ensures {
-                    effects.push(ZirInstr::Ensure { expr: fmt_expr(ens) });
-                }
-
-                meta.action_meta.push(ZirActionMeta {
-                    name: action.name.clone(),
-                    ret_ty: action.ret_ty.as_ref().map(fmt_type_expr),
-                    automated: action.automated.as_ref().map(|a| ZirAutomation {
-                        interval: fmt_expr(&a.interval),
-                        condition: a.condition.as_ref().map(fmt_expr),
-                    }),
-                    ensures: action.ensures.iter().map(fmt_expr).collect(),
-                });
-
-                actions.push(ZirAction {
-                    name: action.name.clone(),
-                    auth,
-                    params: zir_params,
-                    requires: action.requires.iter().map(|r| fmt_expr(&r.condition)).collect(),
-                    effects,
-                    emits: action.emits.iter().map(|e| e.event_name.clone()).collect(),
-                });
             }
             ContractItem::View(view) => {
                 security::check_view_security(view, &mut diags);
@@ -772,15 +744,12 @@ fn check_contract_inner(
                 let mut view_env = base_env.clone();
                 let mut mut_params = HashSet::new();
                 let mut immut_params = HashSet::new();
-                let mut unused_params = Vec::new();
                 for p in &view.params {
                     bind_param_env(
                         p,
-                        &resource_names,
                         &mut view_env,
                         &mut mut_params,
                         &mut immut_params,
-                        &mut unused_params,
                         &mut diags,
                     );
                 }
@@ -795,6 +764,7 @@ fn check_contract_inner(
                     &immut_params,
                     &mut saw_interaction,
                     &mut destroyed,
+                    &pure_helpers,
                     &mut diags,
                 );
             }
@@ -806,19 +776,7 @@ fn check_contract_inner(
         return Err(diags);
     }
 
-    Ok((
-        ZirModule {
-            name: contract.name.clone(),
-            version: contract.version.unwrap_or(1),
-            entities,
-            resources,
-            events,
-            invariants,
-            init: init_decl_zir,
-            actions,
-        },
-        meta,
-    ))
+    Ok(lower_mir::lower_contract_to_mir(contract))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -839,6 +797,8 @@ struct CheckEnv<'a> {
     const_types: &'a HashMap<String, TypeExpr>,
     const_int_values: &'a HashMap<String, u64>,
     enum_names: &'a HashSet<String>,
+    enum_variants: &'a HashMap<String, HashSet<String>>,
+    record_names: &'a HashSet<String>,
     helper_ret_types: &'a HashMap<String, TypeExpr>,
     locals: HashMap<String, (TypeExpr, TypeExpr)>,
     record_vars: HashMap<String, String>,
@@ -846,6 +806,7 @@ struct CheckEnv<'a> {
     local_type_exprs: HashMap<String, TypeExpr>,
     var_decimals: HashMap<String, u8>,
     mut_locals: HashSet<String>,
+    immut_locals: HashSet<String>,
 }
 
 fn check_duplicate_singleton_params(
@@ -874,11 +835,9 @@ fn check_duplicate_singleton_params(
 
 fn bind_param_env(
     p: &Param,
-    resource_names: &HashSet<String>,
     env: &mut CheckEnv<'_>,
     mut_params: &mut HashSet<String>,
     immut_params: &mut HashSet<String>,
-    zir_params: &mut Vec<ZirParam>,
     diags: &mut Vec<Diagnostic>,
 ) {
     validate_dict_type(&p.ty, diags);
@@ -886,7 +845,9 @@ fn bind_param_env(
     if is_dict_type(&p.ty) && p.ty.args.len() == 2 {
         env.locals.insert(p.name.clone(), (p.ty.args[0].clone(), p.ty.args[1].clone()));
     } else {
-        env.record_vars.insert(p.name.clone(), p.ty.name.clone());
+        if env.record_names.contains(&p.ty.name) {
+            env.record_vars.insert(p.name.clone(), p.ty.name.clone());
+        }
         env.scalar_locals.insert(p.name.clone(), p.ty.name.clone());
     }
     if p.is_mut {
@@ -897,12 +858,6 @@ fn bind_param_env(
     if let Some(d) = p.ty.decimals {
         env.var_decimals.insert(p.name.clone(), d);
     }
-    zir_params.push(ZirParam {
-        name: p.name.clone(),
-        ty: p.ty.name.clone(),
-        is_mut: p.is_mut,
-        is_resource: resource_names.contains(&p.ty.name),
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -915,30 +870,98 @@ fn check_stmts_recursive(
     immut_params: &HashSet<String>,
     saw_interaction: &mut bool,
     destroyed: &mut HashSet<String>,
+    pure_helpers: &HashSet<String>,
     diags: &mut Vec<Diagnostic>,
 ) {
     for stmt in stmts {
         match stmt {
+            Stmt::Match { subject, arms, .. } => {
+                if mode == StmtMode::View {
+                    check_no_calls_in_view_expr(subject, fn_name, pure_helpers, diags);
+                }
+                check_dict_expr(subject, None, diags);
+                check_expr_dict_indexes(subject, env, diags);
+                check_expr_decimals(subject, env, fn_name, diags);
+                for arm in arms {
+                    if let MatchPattern::Variant { enum_name, variant, span } = &arm.pattern {
+                        if !env.enum_names.contains(enum_name) {
+                            diags.push(Diagnostic {
+                                severity: Severity::Error,
+                                code: "E0215",
+                                message: format!(
+                                    "unknown enum '{}' in match pattern of '{}'",
+                                    enum_name, fn_name
+                                ),
+                                span: *span,
+                            });
+                        } else if !env
+                            .enum_variants
+                            .get(enum_name)
+                            .is_some_and(|vs| vs.contains(variant))
+                        {
+                            diags.push(Diagnostic {
+                                severity: Severity::Error,
+                                code: "E0215",
+                                message: format!(
+                                    "unknown variant '{}' of enum '{}' in match pattern of '{}'",
+                                    variant, enum_name, fn_name
+                                ),
+                                span: *span,
+                            });
+                        }
+                    }
+                    let mut arm_env = env.clone();
+                    let mut arm_saw = *saw_interaction;
+                    let mut arm_destroyed = destroyed.clone();
+                    check_stmts_recursive(
+                        &arm.body,
+                        fn_name,
+                        mode,
+                        &mut arm_env,
+                        mut_params,
+                        immut_params,
+                        &mut arm_saw,
+                        &mut arm_destroyed,
+                        pure_helpers,
+                        diags,
+                    );
+                    *saw_interaction = *saw_interaction || arm_saw;
+                    destroyed.extend(arm_destroyed);
+                }
+            }
             Stmt::Let { name, is_mut, value, .. } => {
+                if mode == StmtMode::View {
+                    check_no_calls_in_view_expr(value, fn_name, pure_helpers, diags);
+                }
                 check_dict_expr(value, None, diags);
                 check_expr_dict_indexes(value, env, diags);
                 check_expr_decimals(value, env, fn_name, diags);
                 if *is_mut {
                     env.mut_locals.insert(name.clone());
+                    env.immut_locals.remove(name);
+                } else {
+                    env.mut_locals.remove(name);
+                    env.immut_locals.insert(name.clone());
                 }
                 if let Some(ty_expr) = infer_dict_type_expr(value, env) {
                     if is_dict_type(&ty_expr) && ty_expr.args.len() == 2 {
                         env.locals.insert(name.clone(), (ty_expr.args[0].clone(), ty_expr.args[1].clone()));
                         env.local_type_exprs.insert(name.clone(), ty_expr);
+                        env.record_vars.remove(name);
                     }
                 } else if let Some(te) = infer_full_type_expr(value, env) {
                     if let Some(d) = te.decimals {
                         env.var_decimals.insert(name.clone(), d);
                     }
-                    env.record_vars.insert(name.clone(), te.name.clone());
+                    if env.record_names.contains(&te.name) {
+                        env.record_vars.insert(name.clone(), te.name.clone());
+                    } else {
+                        env.record_vars.remove(name);
+                    }
                     env.scalar_locals.insert(name.clone(), te.name.clone());
                     env.local_type_exprs.insert(name.clone(), te);
                 } else if let Some(st) = infer_expr_type_env(value, env) {
+                    env.record_vars.remove(name);
                     env.scalar_locals.insert(name.clone(), st.clone());
                     env.local_type_exprs.insert(
                         name.clone(),
@@ -949,6 +972,8 @@ fn check_stmts_recursive(
                             span: value.span(),
                         },
                     );
+                } else {
+                    env.record_vars.remove(name);
                 }
                 if let Some(d) = expr_decimals(value, env) {
                     env.var_decimals.insert(name.clone(), d);
@@ -967,9 +992,48 @@ fn check_stmts_recursive(
                     });
                     continue;
                 }
+                if !matches!(
+                    target,
+                    Expr::Ident(..) | Expr::FieldAccess { .. } | Expr::Index { .. }
+                ) {
+                    diags.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "E0205",
+                        message: format!(
+                            "invalid assignment target in {} '{}': expected variable, field, or index expression",
+                            match mode {
+                                StmtMode::Init => "init",
+                                StmtMode::Helper => "helper",
+                                _ => "action",
+                            },
+                            fn_name
+                        ),
+                        span: target.span(),
+                    });
+                    continue;
+                }
                 if let Some(bname) = root_ident(target) {
                     let is_indexed_or_field = matches!(target, Expr::FieldAccess { .. } | Expr::Index { .. });
-                    if (is_indexed_or_field || !env.mut_locals.contains(bname))
+                    if !is_indexed_or_field
+                        && env.immut_locals.contains(bname)
+                        && !env.mut_locals.contains(bname)
+                    {
+                        diags.push(Diagnostic {
+                            severity: Severity::Error,
+                            code: "E0205",
+                            message: format!(
+                                "cannot reassign immutable local '{}' in {} '{}' without `mut`",
+                                bname,
+                                match mode {
+                                    StmtMode::Init => "init",
+                                    StmtMode::Helper => "helper",
+                                    _ => "action",
+                                },
+                                fn_name
+                            ),
+                            span: *span,
+                        });
+                    } else if (is_indexed_or_field || !env.mut_locals.contains(bname))
                         && immut_params.contains(bname)
                         && !mut_params.contains(bname)
                     {
@@ -1181,21 +1245,33 @@ fn check_stmts_recursive(
                 *saw_interaction = true;
             }
             Stmt::Fail { reason, .. } => {
+                if mode == StmtMode::View {
+                    check_no_calls_in_view_expr(reason, fn_name, pure_helpers, diags);
+                }
                 check_expr_dict_indexes(reason, env, diags);
                 check_expr_decimals(reason, env, fn_name, diags);
             }
             Stmt::Return { value: Some(v), .. } => {
+                if mode == StmtMode::View {
+                    check_no_calls_in_view_expr(v, fn_name, pure_helpers, diags);
+                }
                 check_dict_expr(v, None, diags);
                 check_expr_dict_indexes(v, env, diags);
                 check_expr_decimals(v, env, fn_name, diags);
             }
             Stmt::Return { value: None, .. } => {}
             Stmt::Expr { expr, .. } => {
+                if mode == StmtMode::View {
+                    check_no_calls_in_view_expr(expr, fn_name, pure_helpers, diags);
+                }
                 check_dict_expr(expr, None, diags);
                 check_expr_dict_indexes(expr, env, diags);
                 check_expr_decimals(expr, env, fn_name, diags);
             }
             Stmt::If { cond, then_body, else_body, .. } => {
+                if mode == StmtMode::View {
+                    check_no_calls_in_view_expr(cond, fn_name, pure_helpers, diags);
+                }
                 check_expr_dict_indexes(cond, env, diags);
                 check_expr_decimals(cond, env, fn_name, diags);
 
@@ -1215,6 +1291,7 @@ fn check_stmts_recursive(
                     immut_params,
                     &mut saw_then,
                     &mut destroyed_then,
+                    pure_helpers,
                     diags,
                 );
 
@@ -1230,6 +1307,7 @@ fn check_stmts_recursive(
                     immut_params,
                     &mut saw_else,
                     &mut destroyed_else,
+                    pure_helpers,
                     diags,
                 );
 
@@ -1237,6 +1315,9 @@ fn check_stmts_recursive(
                 *destroyed = destroyed_then.union(&destroyed_else).cloned().collect();
             }
             Stmt::For { var, iter, body, span } => {
+                if mode == StmtMode::View {
+                    check_no_calls_in_view_expr(iter, fn_name, pure_helpers, diags);
+                }
                 check_expr_dict_indexes(iter, env, diags);
                 check_expr_decimals(iter, env, fn_name, diags);
 
@@ -1254,11 +1335,17 @@ fn check_stmts_recursive(
                 }
 
                 let mut loop_env = env.clone();
+                loop_env.mut_locals.remove(var);
+                loop_env.immut_locals.insert(var.clone());
                 if let Some(elem_te) = loop_elem_ty {
                     if let Some(d) = elem_te.decimals {
                         loop_env.var_decimals.insert(var.clone(), d);
                     }
-                    loop_env.record_vars.insert(var.clone(), elem_te.name.clone());
+                    if loop_env.record_names.contains(&elem_te.name) {
+                        loop_env.record_vars.insert(var.clone(), elem_te.name.clone());
+                    } else {
+                        loop_env.record_vars.remove(var);
+                    }
                     loop_env.scalar_locals.insert(var.clone(), elem_te.name.clone());
                     loop_env.local_type_exprs.insert(var.clone(), elem_te);
                 }
@@ -1272,6 +1359,7 @@ fn check_stmts_recursive(
                     immut_params,
                     saw_interaction,
                     destroyed,
+                    pure_helpers,
                     diags,
                 );
             }
@@ -1381,6 +1469,23 @@ fn resource_target_decimals(expr: &Expr, env: &CheckEnv<'_>) -> Option<u8> {
     }
 }
 
+fn type_exprs_compatible(expected: &TypeExpr, actual: &TypeExpr) -> bool {
+    if !types_compatible(&expected.name, &actual.name) {
+        return false;
+    }
+    if expected.decimals != actual.decimals {
+        return false;
+    }
+    if expected.args.len() != actual.args.len() {
+        return false;
+    }
+    expected
+        .args
+        .iter()
+        .zip(actual.args.iter())
+        .all(|(e, a)| type_exprs_compatible(e, a))
+}
+
 fn validate_implements(
     contract: &Contract,
     interfaces: &[InterfaceDecl],
@@ -1431,9 +1536,29 @@ fn validate_implements(
                         ),
                         span: view.span,
                     });
+                } else {
+                    for (idx, (exp_p, act_p)) in method.params.iter().zip(view.params.iter()).enumerate() {
+                        if !type_exprs_compatible(&exp_p.ty, &act_p.ty) {
+                            diags.push(Diagnostic {
+                                severity: Severity::Error,
+                                code: "E0219",
+                                message: format!(
+                                    "view '{}' parameter {} ('{}') in contract '{}' has type '{}', but interface '{}' expects '{}'",
+                                    view.name,
+                                    idx + 1,
+                                    act_p.name,
+                                    contract.name,
+                                    fmt_type_expr(&act_p.ty),
+                                    iface.name,
+                                    fmt_type_expr(&exp_p.ty)
+                                ),
+                                span: act_p.span,
+                            });
+                        }
+                    }
                 }
                 if let Some(exp_ret) = &method.ret_ty {
-                    if !types_compatible(&exp_ret.name, &view.ret_ty.name) {
+                    if !type_exprs_compatible(exp_ret, &view.ret_ty) {
                         diags.push(Diagnostic {
                             severity: Severity::Error,
                             code: "E0219",
@@ -1441,9 +1566,9 @@ fn validate_implements(
                                 "view '{}' in contract '{}' returns '{}', but interface '{}' expects '{}'",
                                 view.name,
                                 contract.name,
-                                view.ret_ty.name,
+                                fmt_type_expr(&view.ret_ty),
                                 iface.name,
-                                exp_ret.name
+                                fmt_type_expr(exp_ret)
                             ),
                             span: view.span,
                         });
@@ -1480,6 +1605,74 @@ fn validate_implements(
                         ),
                         span: action.span,
                     });
+                } else {
+                    for (idx, (exp_p, act_p)) in method.params.iter().zip(action.params.iter()).enumerate() {
+                        if !type_exprs_compatible(&exp_p.ty, &act_p.ty) {
+                            diags.push(Diagnostic {
+                                severity: Severity::Error,
+                                code: "E0219",
+                                message: format!(
+                                    "action '{}' parameter {} ('{}') in contract '{}' has type '{}', but interface '{}' expects '{}'",
+                                    action.name,
+                                    idx + 1,
+                                    act_p.name,
+                                    contract.name,
+                                    fmt_type_expr(&act_p.ty),
+                                    iface.name,
+                                    fmt_type_expr(&exp_p.ty)
+                                ),
+                                span: act_p.span,
+                            });
+                        }
+                    }
+                }
+                match (&method.ret_ty, &action.ret_ty) {
+                    (Some(exp_ret), Some(act_ret)) => {
+                        if !type_exprs_compatible(exp_ret, act_ret) {
+                            diags.push(Diagnostic {
+                                severity: Severity::Error,
+                                code: "E0219",
+                                message: format!(
+                                    "action '{}' in contract '{}' returns '{}', but interface '{}' expects '{}'",
+                                    action.name,
+                                    contract.name,
+                                    fmt_type_expr(act_ret),
+                                    iface.name,
+                                    fmt_type_expr(exp_ret)
+                                ),
+                                span: action.span,
+                            });
+                        }
+                    }
+                    (Some(exp_ret), None) => {
+                        diags.push(Diagnostic {
+                            severity: Severity::Error,
+                            code: "E0219",
+                            message: format!(
+                                "action '{}' in contract '{}' has no return type, but interface '{}' expects '{}'",
+                                action.name,
+                                contract.name,
+                                iface.name,
+                                fmt_type_expr(exp_ret)
+                            ),
+                            span: action.span,
+                        });
+                    }
+                    (None, Some(act_ret)) => {
+                        diags.push(Diagnostic {
+                            severity: Severity::Error,
+                            code: "E0219",
+                            message: format!(
+                                "action '{}' in contract '{}' returns '{}', but interface '{}' expects no return value",
+                                action.name,
+                                contract.name,
+                                fmt_type_expr(act_ret),
+                                iface.name
+                            ),
+                            span: action.span,
+                        });
+                    }
+                    (None, None) => {}
                 }
             }
         }
@@ -1533,7 +1726,16 @@ fn infer_full_type_expr(expr: &Expr, env: &CheckEnv<'_>) -> Option<TypeExpr> {
                 decimals: None,
                 span: *span,
             }),
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::Div
+            | BinOp::Rem
+            | BinOp::BitAnd
+            | BinOp::BitOr
+            | BinOp::BitXor
+            | BinOp::Shl
+            | BinOp::Shr => {
                 let lt = infer_full_type_expr(left, env);
                 let rt = infer_full_type_expr(right, env);
                 match (lt, rt) {
@@ -1649,9 +1851,12 @@ fn check_expr_decimals(
             check_expr_decimals(base, env, fn_name, diags);
             check_expr_decimals(index, env, fn_name, diags);
         }
-        Expr::Call { args, .. } => {
+        Expr::Call { args, value, .. } => {
             for arg in args {
                 check_expr_decimals(arg, env, fn_name, diags);
+            }
+            if let Some(ev) = value {
+                check_expr_decimals(ev, env, fn_name, diags);
             }
         }
         Expr::DictLiteral { entries, .. } => {
@@ -1664,7 +1869,7 @@ fn check_expr_decimals(
     }
 }
 
-fn fmt_type_expr(ty: &TypeExpr) -> String {
+pub(crate) fn fmt_type_expr(ty: &TypeExpr) -> String {
     if ty.args.is_empty() && ty.decimals.is_none() {
         return ty.name.clone();
     }
@@ -1693,7 +1898,16 @@ fn parse_scalar_bits(name: &str) -> Option<(u16, bool)> {
     }
 }
 
-fn build_field_meta(record_name: &str, f: &Field, enum_names: &HashSet<String>) -> ZirFieldMeta {
+pub(crate) struct FieldMeta {
+    pub full_ty: String,
+    pub bits: Option<u16>,
+    pub is_signed: bool,
+    pub array_len: Option<u64>,
+    pub key_ty: Option<String>,
+    pub val_ty: Option<String>,
+}
+
+pub(crate) fn build_field_meta(f: &Field, enum_names: &HashSet<String>) -> FieldMeta {
     let mut bits = None;
     let mut is_signed = false;
     let mut array_len = None;
@@ -1724,9 +1938,7 @@ fn build_field_meta(record_name: &str, f: &Field, enum_names: &HashSet<String>) 
         val_ty = Some(fmt_type_expr(&f.ty.args[1]));
     }
 
-    ZirFieldMeta {
-        record_name: record_name.to_string(),
-        field_name: f.name.clone(),
+    FieldMeta {
         full_ty: fmt_type_expr(&f.ty),
         bits,
         is_signed,
@@ -1734,95 +1946,6 @@ fn build_field_meta(record_name: &str, f: &Field, enum_names: &HashSet<String>) 
         key_ty,
         val_ty,
     }
-}
-
-fn lower_stmts_to_zir(stmts: &[Stmt]) -> Vec<ZirInstr> {
-    let mut out = Vec::new();
-    for stmt in stmts {
-        match stmt {
-            Stmt::Let { name, value, .. } => {
-                out.push(ZirInstr::Let {
-                    name: name.clone(),
-                    expr: fmt_expr(value),
-                });
-            }
-            Stmt::Assign { target, value, .. } => {
-                out.push(ZirInstr::Assign {
-                    target: fmt_expr(target),
-                    expr: fmt_expr(value),
-                });
-            }
-            Stmt::Transfer { amount, from, to, .. } => {
-                out.push(ZirInstr::Transfer {
-                    amount: fmt_expr(amount),
-                    from: fmt_expr(from),
-                    to: fmt_expr(to),
-                });
-            }
-            Stmt::Mint { amount, to, .. } => {
-                out.push(ZirInstr::Mint {
-                    amount: fmt_expr(amount),
-                    to: fmt_expr(to),
-                });
-            }
-            Stmt::Burn { amount, from, .. } => {
-                out.push(ZirInstr::Burn {
-                    amount: fmt_expr(amount),
-                    from: fmt_expr(from),
-                });
-            }
-            Stmt::Create { type_name, .. } => {
-                out.push(ZirInstr::Create {
-                    type_name: type_name.clone(),
-                });
-            }
-            Stmt::Destroy { target, .. } => {
-                out.push(ZirInstr::Destroy {
-                    target: fmt_expr(target),
-                });
-            }
-            Stmt::Call { target, args, .. } => {
-                if args.is_empty() {
-                    out.push(ZirInstr::ExternalCall {
-                        target: target.clone(),
-                    });
-                } else {
-                    out.push(ZirInstr::CallWithArgs {
-                        target: target.clone(),
-                        args: args.iter().map(fmt_expr).collect(),
-                    });
-                }
-            }
-            Stmt::Fail { reason, .. } => {
-                out.push(ZirInstr::Fail {
-                    reason: fmt_expr(reason),
-                });
-            }
-            Stmt::Return { value, .. } => {
-                out.push(ZirInstr::Return {
-                    value: value.as_ref().map(fmt_expr),
-                });
-            }
-            Stmt::If { cond, then_body, else_body, .. } => {
-                out.push(ZirInstr::If {
-                    cond: fmt_expr(cond),
-                    then_effects: lower_stmts_to_zir(then_body),
-                    else_effects: lower_stmts_to_zir(else_body),
-                });
-            }
-            Stmt::For { body, .. } => {
-                out.extend(lower_stmts_to_zir(body));
-            }
-            Stmt::Expr { expr: Expr::Call { name, args, .. }, .. } => {
-                out.push(ZirInstr::CallWithArgs {
-                    target: name.clone(),
-                    args: args.iter().map(fmt_expr).collect(),
-                });
-            }
-            Stmt::Expr { .. } => {}
-        }
-    }
-    out
 }
 
 pub fn fmt_expr(expr: &Expr) -> String {
@@ -1850,14 +1973,28 @@ pub fn fmt_expr(expr: &Expr) -> String {
                 BinOp::GtEq => ">=",
                 BinOp::And => "and",
                 BinOp::Or => "or",
+                BinOp::BitAnd => "&",
+                BinOp::BitOr => "|",
+                BinOp::BitXor => "^",
+                BinOp::Shl => "<<",
+                BinOp::Shr => ">>",
             };
             format!("({} {s} {})", fmt_expr(left), fmt_expr(right))
         }
         Expr::Not(inner, _) => format!("not {}", fmt_expr(inner)),
+        Expr::BitNot(inner, _) => format!("~{}", fmt_expr(inner)),
+        Expr::ArrayLiteral { elements, .. } => {
+            let elems: Vec<String> = elements.iter().map(fmt_expr).collect();
+            format!("[{}]", elems.join(", "))
+        }
         Expr::Old(inner, _) => format!("old({})", fmt_expr(inner)),
-        Expr::Call { name, args, .. } => {
+        Expr::Call { name, args, value, .. } => {
             let a: Vec<String> = args.iter().map(fmt_expr).collect();
-            format!("{name}({})", a.join(", "))
+            if let Some(ev) = value {
+                format!("{name}({}) value {}", a.join(", "), fmt_expr(ev))
+            } else {
+                format!("{name}({})", a.join(", "))
+            }
         }
         Expr::DictLiteral { entries, .. } => {
             let e: Vec<String> = entries.iter().map(|(k, v)| format!("{}: {}", fmt_expr(k), fmt_expr(v))).collect();
@@ -2131,9 +2268,12 @@ fn check_expr_dict_indexes(expr: &Expr, env: &CheckEnv<'_>, diags: &mut Vec<Diag
             check_expr_dict_indexes(right, env, diags);
         }
         Expr::Not(inner, _) | Expr::Old(inner, _) => check_expr_dict_indexes(inner, env, diags),
-        Expr::Call { args, .. } => {
+        Expr::Call { args, value, .. } => {
             for a in args {
                 check_expr_dict_indexes(a, env, diags);
+            }
+            if let Some(ev) = value {
+                check_expr_dict_indexes(ev, env, diags);
             }
         }
         Expr::DictLiteral { entries, .. } => {
@@ -2285,10 +2425,414 @@ fn check_contract_old_usage(contract: &Contract, diags: &mut Vec<Diagnostic>) {
     }
 }
 
+fn compute_pure_helpers(contract: &Contract, helper_names: &HashSet<String>) -> HashSet<String> {
+    let helpers: Vec<&HelperDecl> = contract
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ContractItem::Helper(h) => Some(h),
+            _ => None,
+        })
+        .collect();
+
+    // Start optimistic: assume all helpers are pure, then iteratively drop any
+    // helper that mutates state or calls a non-pure/external function.
+    let mut pure: HashSet<String> = helper_names.clone();
+    loop {
+        let mut changed = false;
+        for h in &helpers {
+            if !pure.contains(&h.name) {
+                continue;
+            }
+            if !stmts_are_pure(&h.body, &pure) {
+                pure.remove(&h.name);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    pure
+}
+
+fn stmts_are_pure(stmts: &[Stmt], pure_helpers: &HashSet<String>) -> bool {
+    stmts.iter().all(|stmt| match stmt {
+        Stmt::Let { value, .. } => expr_is_pure(value, pure_helpers),
+        Stmt::Return { value: Some(v), .. } => expr_is_pure(v, pure_helpers),
+        Stmt::Return { value: None, .. } => true,
+        Stmt::Fail { reason, .. } => expr_is_pure(reason, pure_helpers),
+        Stmt::Expr { expr, .. } => expr_is_pure(expr, pure_helpers),
+        Stmt::If { cond, then_body, else_body, .. } => {
+            expr_is_pure(cond, pure_helpers)
+                && stmts_are_pure(then_body, pure_helpers)
+                && stmts_are_pure(else_body, pure_helpers)
+        }
+        Stmt::Match { subject, arms, .. } => {
+            expr_is_pure(subject, pure_helpers)
+                && arms.iter().all(|a| stmts_are_pure(&a.body, pure_helpers))
+        }
+        Stmt::For { iter, body, .. } => {
+            expr_is_pure(iter, pure_helpers) && stmts_are_pure(body, pure_helpers)
+        }
+        Stmt::Assign { .. }
+        | Stmt::Transfer { .. }
+        | Stmt::Mint { .. }
+        | Stmt::Burn { .. }
+        | Stmt::Create { .. }
+        | Stmt::Destroy { .. }
+        | Stmt::Call { .. } => false,
+    })
+}
+
+fn expr_is_pure(expr: &Expr, pure_helpers: &HashSet<String>) -> bool {
+    match expr {
+        Expr::Call { name, args, value, .. } => {
+            value.is_none()
+                && pure_helpers.contains(name)
+                && args.iter().all(|a| expr_is_pure(a, pure_helpers))
+        }
+        Expr::Binary { left, right, .. } => {
+            expr_is_pure(left, pure_helpers) && expr_is_pure(right, pure_helpers)
+        }
+        Expr::Not(inner, _) | Expr::BitNot(inner, _) | Expr::Old(inner, _) | Expr::FieldAccess { base: inner, .. } => {
+            expr_is_pure(inner, pure_helpers)
+        }
+        Expr::ArrayLiteral { elements, .. } => {
+            elements.iter().all(|e| expr_is_pure(e, pure_helpers))
+        }
+        Expr::Index { base, index, .. } => {
+            expr_is_pure(base, pure_helpers) && expr_is_pure(index, pure_helpers)
+        }
+        Expr::DictLiteral { entries, .. } => entries
+            .iter()
+            .all(|(k, v)| expr_is_pure(k, pure_helpers) && expr_is_pure(v, pure_helpers)),
+        Expr::Ident(..)
+        | Expr::Caller(_)
+        | Expr::Owner(_)
+        | Expr::Bool(..)
+        | Expr::Int(..)
+        | Expr::Decimal(..)
+        | Expr::Hex(..)
+        | Expr::Str(..) => true,
+    }
+}
+
+fn check_no_calls_in_view_expr(
+    expr: &Expr,
+    fn_name: &str,
+    pure_helpers: &HashSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    match expr {
+        Expr::Call { name, args, value, span } => {
+            if value.is_some() || !pure_helpers.contains(name) {
+                diags.push(Diagnostic {
+                    severity: Severity::Error,
+                    code: "E0206",
+                    message: format!(
+                        "view '{}' must be pure and cannot mutate state or call externally",
+                        fn_name
+                    ),
+                    span: *span,
+                });
+            }
+            for arg in args {
+                check_no_calls_in_view_expr(arg, fn_name, pure_helpers, diags);
+            }
+            if let Some(ev) = value {
+                check_no_calls_in_view_expr(ev, fn_name, pure_helpers, diags);
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            check_no_calls_in_view_expr(left, fn_name, pure_helpers, diags);
+            check_no_calls_in_view_expr(right, fn_name, pure_helpers, diags);
+        }
+        Expr::BitNot(inner, _) => {
+            check_no_calls_in_view_expr(inner, fn_name, pure_helpers, diags);
+        }
+        Expr::ArrayLiteral { elements, .. } => {
+            for e in elements {
+                check_no_calls_in_view_expr(e, fn_name, pure_helpers, diags);
+            }
+        }
+        Expr::Not(inner, _) | Expr::Old(inner, _) | Expr::FieldAccess { base: inner, .. } => {
+            check_no_calls_in_view_expr(inner, fn_name, pure_helpers, diags);
+        }
+        Expr::Index { base, index, .. } => {
+            check_no_calls_in_view_expr(base, fn_name, pure_helpers, diags);
+            check_no_calls_in_view_expr(index, fn_name, pure_helpers, diags);
+        }
+        Expr::DictLiteral { entries, .. } => {
+            for (k, v) in entries {
+                check_no_calls_in_view_expr(k, fn_name, pure_helpers, diags);
+                check_no_calls_in_view_expr(v, fn_name, pure_helpers, diags);
+            }
+        }
+        Expr::Ident(..)
+        | Expr::Caller(_)
+        | Expr::Owner(_)
+        | Expr::Bool(..)
+        | Expr::Int(..)
+        | Expr::Decimal(..)
+        | Expr::Hex(..)
+        | Expr::Str(..) => {}
+    }
+}
+
+const MAX_HELPER_INLINE_DEPTH: usize = 8;
+
+fn check_helper_calls_in_contract(
+    contract: &Contract,
+    helper_names: &HashSet<String>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    if helper_names.is_empty() {
+        return;
+    }
+
+    let mut helper_callees: HashMap<String, Vec<(String, zork_diagnostics::Span)>> =
+        HashMap::new();
+    for item in &contract.items {
+        match item {
+            ContractItem::Helper(h) => {
+                let mut callees = Vec::new();
+                check_helper_calls_in_stmts(
+                    &h.body,
+                    helper_names,
+                    &mut Some(&mut callees),
+                    diags,
+                );
+                helper_callees.insert(h.name.clone(), callees);
+            }
+            ContractItem::Init(init) => {
+                check_helper_calls_in_stmts(&init.body, helper_names, &mut None, diags);
+            }
+            ContractItem::Action(action) => {
+                check_helper_calls_in_stmts(&action.body, helper_names, &mut None, diags);
+                for req in &action.requires {
+                    check_helper_calls_in_expr(&req.condition, helper_names, &mut None, diags);
+                }
+            }
+            ContractItem::View(view) => {
+                check_helper_calls_in_stmts(&view.body, helper_names, &mut None, diags);
+            }
+            _ => {}
+        }
+    }
+
+    // Check for recursive cycles and chains deeper than MAX_HELPER_INLINE_DEPTH.
+    fn dfs_helper(
+        name: &str,
+        callees: &HashMap<String, Vec<(String, zork_diagnostics::Span)>>,
+        stack: &mut Vec<String>,
+        reported: &mut HashSet<String>,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        let Some(edges) = callees.get(name) else {
+            return;
+        };
+        for (callee, span) in edges {
+            if stack.contains(callee) {
+                let key = format!("cycle:{name}->{callee}");
+                if reported.insert(key) {
+                    diags.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "E0226",
+                        message: format!(
+                            "recursive helper call cycle involving '{}' -> '{}' is not supported",
+                            name, callee
+                        ),
+                        span: *span,
+                    });
+                }
+                continue;
+            }
+            if stack.len() >= MAX_HELPER_INLINE_DEPTH {
+                let key = format!("depth:{name}->{callee}");
+                if reported.insert(key) {
+                    diags.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "E0226",
+                        message: format!(
+                            "helper inline depth limit ({MAX_HELPER_INLINE_DEPTH}) exceeded calling '{callee}' from '{name}'"
+                        ),
+                        span: *span,
+                    });
+                }
+                continue;
+            }
+            stack.push(callee.clone());
+            dfs_helper(callee, callees, stack, reported, diags);
+            stack.pop();
+        }
+    }
+
+    let mut reported = HashSet::new();
+    for item in &contract.items {
+        if let ContractItem::Helper(h) = item {
+            let mut stack = vec![h.name.clone()];
+            dfs_helper(&h.name, &helper_callees, &mut stack, &mut reported, diags);
+        }
+    }
+}
+
+fn check_helper_calls_in_stmts(
+    stmts: &[Stmt],
+    helper_names: &HashSet<String>,
+    callees: &mut Option<&mut Vec<(String, zork_diagnostics::Span)>>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Call { target, args, value, span } => {
+                if helper_names.contains(target) {
+                    if let Some(ev) = value {
+                        diags.push(Diagnostic {
+                            severity: Severity::Error,
+                            code: "E0225",
+                            message: format!(
+                                "cannot attach `value` to local helper call '{}'",
+                                target
+                            ),
+                            span: ev.span(),
+                        });
+                    }
+                    if let Some(list) = callees.as_deref_mut() {
+                        list.push((target.clone(), *span));
+                    }
+                }
+                for arg in args {
+                    check_helper_calls_in_expr(arg, helper_names, callees, diags);
+                }
+                if let Some(ev) = value {
+                    check_helper_calls_in_expr(ev, helper_names, callees, diags);
+                }
+            }
+            Stmt::Let { value, .. } => check_helper_calls_in_expr(value, helper_names, callees, diags),
+            Stmt::Match { subject, arms, .. } => {
+                check_helper_calls_in_expr(subject, helper_names, callees, diags);
+                for arm in arms {
+                    check_helper_calls_in_stmts(&arm.body, helper_names, callees, diags);
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                check_helper_calls_in_expr(target, helper_names, callees, diags);
+                check_helper_calls_in_expr(value, helper_names, callees, diags);
+            }
+            Stmt::Transfer { amount, from, to, .. } => {
+                check_helper_calls_in_expr(amount, helper_names, callees, diags);
+                check_helper_calls_in_expr(from, helper_names, callees, diags);
+                check_helper_calls_in_expr(to, helper_names, callees, diags);
+            }
+            Stmt::Mint { amount, to, .. } => {
+                check_helper_calls_in_expr(amount, helper_names, callees, diags);
+                check_helper_calls_in_expr(to, helper_names, callees, diags);
+            }
+            Stmt::Burn { amount, from, .. } => {
+                check_helper_calls_in_expr(amount, helper_names, callees, diags);
+                check_helper_calls_in_expr(from, helper_names, callees, diags);
+            }
+            Stmt::Create { fields, .. } => {
+                for (_, val) in fields {
+                    check_helper_calls_in_expr(val, helper_names, callees, diags);
+                }
+            }
+            Stmt::Destroy { target, .. } => check_helper_calls_in_expr(target, helper_names, callees, diags),
+            Stmt::Fail { reason, .. } => check_helper_calls_in_expr(reason, helper_names, callees, diags),
+            Stmt::Return { value: Some(v), .. } => check_helper_calls_in_expr(v, helper_names, callees, diags),
+            Stmt::Return { value: None, .. } => {}
+            Stmt::Expr { expr, .. } => check_helper_calls_in_expr(expr, helper_names, callees, diags),
+            Stmt::If { cond, then_body, else_body, .. } => {
+                check_helper_calls_in_expr(cond, helper_names, callees, diags);
+                check_helper_calls_in_stmts(then_body, helper_names, callees, diags);
+                check_helper_calls_in_stmts(else_body, helper_names, callees, diags);
+            }
+            Stmt::For { iter, body, .. } => {
+                check_helper_calls_in_expr(iter, helper_names, callees, diags);
+                check_helper_calls_in_stmts(body, helper_names, callees, diags);
+            }
+        }
+    }
+}
+
+fn check_helper_calls_in_expr(
+    expr: &Expr,
+    helper_names: &HashSet<String>,
+    callees: &mut Option<&mut Vec<(String, zork_diagnostics::Span)>>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    match expr {
+        Expr::Call { name, args, value, span } => {
+            if helper_names.contains(name) {
+                if let Some(ev) = value {
+                    diags.push(Diagnostic {
+                        severity: Severity::Error,
+                        code: "E0225",
+                        message: format!(
+                            "cannot attach `value` to local helper call '{}'",
+                            name
+                        ),
+                        span: ev.span(),
+                    });
+                }
+                if let Some(list) = callees.as_deref_mut() {
+                    list.push((name.clone(), *span));
+                }
+            }
+            for arg in args {
+                check_helper_calls_in_expr(arg, helper_names, callees, diags);
+            }
+            if let Some(ev) = value {
+                check_helper_calls_in_expr(ev, helper_names, callees, diags);
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            check_helper_calls_in_expr(left, helper_names, callees, diags);
+            check_helper_calls_in_expr(right, helper_names, callees, diags);
+        }
+        Expr::BitNot(inner, _) => {
+            check_helper_calls_in_expr(inner, helper_names, callees, diags);
+        }
+        Expr::ArrayLiteral { elements, .. } => {
+            for e in elements {
+                check_helper_calls_in_expr(e, helper_names, callees, diags);
+            }
+        }
+        Expr::Not(inner, _) | Expr::Old(inner, _) | Expr::FieldAccess { base: inner, .. } => {
+            check_helper_calls_in_expr(inner, helper_names, callees, diags);
+        }
+        Expr::Index { base, index, .. } => {
+            check_helper_calls_in_expr(base, helper_names, callees, diags);
+            check_helper_calls_in_expr(index, helper_names, callees, diags);
+        }
+        Expr::DictLiteral { entries, .. } => {
+            for (k, v) in entries {
+                check_helper_calls_in_expr(k, helper_names, callees, diags);
+                check_helper_calls_in_expr(v, helper_names, callees, diags);
+            }
+        }
+        Expr::Ident(..)
+        | Expr::Caller(_)
+        | Expr::Owner(_)
+        | Expr::Bool(..)
+        | Expr::Int(..)
+        | Expr::Decimal(..)
+        | Expr::Hex(..)
+        | Expr::Str(..) => {}
+    }
+}
+
 fn check_no_old_stmts(stmts: &[Stmt], diags: &mut Vec<Diagnostic>) {
     for stmt in stmts {
         match stmt {
             Stmt::Let { value, .. } => check_no_old_expr(value, diags),
+            Stmt::Match { subject, arms, .. } => {
+                check_no_old_expr(subject, diags);
+                for arm in arms {
+                    check_no_old_stmts(&arm.body, diags);
+                }
+            }
             Stmt::Assign { target, value, .. } => {
                 check_no_old_expr(target, diags);
                 check_no_old_expr(value, diags);
@@ -2321,9 +2865,12 @@ fn check_no_old_stmts(stmts: &[Stmt], diags: &mut Vec<Diagnostic>) {
                 }
             }
             Stmt::Destroy { target, .. } => check_no_old_expr(target, diags),
-            Stmt::Call { args, .. } => {
+            Stmt::Call { args, value, .. } => {
                 for arg in args {
                     check_no_old_expr(arg, diags);
+                }
+                if let Some(ev) = value {
+                    check_no_old_expr(ev, diags);
                 }
             }
             Stmt::Fail { reason, .. } => check_no_old_expr(reason, diags),
@@ -2339,13 +2886,20 @@ fn check_no_old_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
         Expr::Old(inner, span) => {
             diags.push(Diagnostic {
                 severity: Severity::Error,
-                code: "E0205",
+                code: "E0223",
                 message: "'old(...)' is only allowed inside 'ensures' clauses".to_string(),
                 span: *span,
             });
             check_no_old_expr(inner, diags);
         }
-        Expr::Not(inner, _) | Expr::FieldAccess { base: inner, .. } => check_no_old_expr(inner, diags),
+        Expr::Not(inner, _) | Expr::BitNot(inner, _) | Expr::FieldAccess { base: inner, .. } => {
+            check_no_old_expr(inner, diags)
+        }
+        Expr::ArrayLiteral { elements, .. } => {
+            for e in elements {
+                check_no_old_expr(e, diags);
+            }
+        }
         Expr::Binary { left, right, .. } => {
             check_no_old_expr(left, diags);
             check_no_old_expr(right, diags);
@@ -2354,9 +2908,12 @@ fn check_no_old_expr(expr: &Expr, diags: &mut Vec<Diagnostic>) {
             check_no_old_expr(base, diags);
             check_no_old_expr(index, diags);
         }
-        Expr::Call { args, .. } => {
+        Expr::Call { args, value, .. } => {
             for arg in args {
                 check_no_old_expr(arg, diags);
+            }
+            if let Some(ev) = value {
+                check_no_old_expr(ev, diags);
             }
         }
         Expr::DictLiteral { entries, .. } => {
@@ -2452,6 +3009,12 @@ fn check_stmts_int_literal_ranges(stmts: &[Stmt], diags: &mut Vec<Diagnostic>) {
     for stmt in stmts {
         match stmt {
             Stmt::Let { value, .. } => check_expr_int_literal_ranges(value, diags),
+            Stmt::Match { subject, arms, .. } => {
+                check_expr_int_literal_ranges(subject, diags);
+                for arm in arms {
+                    check_stmts_int_literal_ranges(&arm.body, diags);
+                }
+            }
             Stmt::Assign { target, value, .. } => {
                 check_expr_int_literal_ranges(target, diags);
                 check_expr_int_literal_ranges(value, diags);
@@ -2484,9 +3047,12 @@ fn check_stmts_int_literal_ranges(stmts: &[Stmt], diags: &mut Vec<Diagnostic>) {
                 }
             }
             Stmt::Destroy { target, .. } => check_expr_int_literal_ranges(target, diags),
-            Stmt::Call { args, .. } => {
+            Stmt::Call { args, value, .. } => {
                 for arg in args {
                     check_expr_int_literal_ranges(arg, diags);
+                }
+                if let Some(ev) = value {
+                    check_expr_int_literal_ranges(ev, diags);
                 }
             }
             Stmt::Fail { reason, .. } => check_expr_int_literal_ranges(reason, diags),
@@ -2518,14 +3084,23 @@ fn check_expr_int_literal_ranges(expr: &Expr, diags: &mut Vec<Diagnostic>) {
         }
         Expr::FieldAccess { base: inner, .. }
         | Expr::Not(inner, _)
+        | Expr::BitNot(inner, _)
         | Expr::Old(inner, _) => check_expr_int_literal_ranges(inner, diags),
+        Expr::ArrayLiteral { elements, .. } => {
+            for e in elements {
+                check_expr_int_literal_ranges(e, diags);
+            }
+        }
         Expr::Index { base, index, .. } => {
             check_expr_int_literal_ranges(base, diags);
             check_expr_int_literal_ranges(index, diags);
         }
-        Expr::Call { args, .. } => {
+        Expr::Call { args, value, .. } => {
             for arg in args {
                 check_expr_int_literal_ranges(arg, diags);
+            }
+            if let Some(ev) = value {
+                check_expr_int_literal_ranges(ev, diags);
             }
         }
         Expr::DictLiteral { entries, .. } => {

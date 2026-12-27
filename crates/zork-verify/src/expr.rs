@@ -1,61 +1,12 @@
-//! Expression tokenizer, AST, parser, and integer constant utilities for Zork SMT encoding.
+//! Expression AST re-exports, integer constant utilities, and MIR-to-expression conversion for Zork SMT encoding.
 
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExprAst {
-    Int(String),
-    Bool(bool),
-    Str(String),
-    Ident(String),
-    FieldAccess {
-        base: Box<ExprAst>,
-        field: String,
-    },
-    Index {
-        base: Box<ExprAst>,
-        index: Box<ExprAst>,
-    },
-    Call {
-        name: String,
-        args: Vec<ExprAst>,
-    },
-    Old(Box<ExprAst>),
-    Unary {
-        op: UnaryOp,
-        expr: Box<ExprAst>,
-    },
-    Binary {
-        op: BinOp,
-        left: Box<ExprAst>,
-        right: Box<ExprAst>,
-    },
-    DictLiteral(Vec<(ExprAst, ExprAst)>),
-}
+pub use zork_ir::mir::{
+    hex_to_decimal_string, MirBinOp as BinOp, MirExpr as ExprAst, MirUnaryOp as UnaryOp,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnaryOp {
-    Neg,
-    Not,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinOp {
-    Or,
-    And,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Rem,
-}
-
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
     Ident(String),
@@ -72,36 +23,6 @@ enum Tok {
     Colon,
     Dot,
     Op(String),
-}
-
-pub fn hex_to_decimal_string(raw: &str) -> Option<String> {
-    let (body, suffix) = zork_ir::mir::split_int_suffix(raw);
-    if let Some(suf) = suffix {
-        zork_ir::mir::int_suffix_to_mir_type(suf)?;
-    }
-    let hex = body
-        .strip_prefix("0x")
-        .or_else(|| body.strip_prefix("0X"))?;
-    let clean: String = hex.chars().filter(|&c| c != '_').collect();
-    if clean.is_empty() {
-        return None;
-    }
-    let mut digits: Vec<u8> = vec![0]; // base-10 little-endian digits
-    for ch in clean.chars() {
-        let nibble = ch.to_digit(16)?;
-        let mut carry = nibble;
-        for d in &mut digits {
-            let v = (*d as u32) * 16 + carry;
-            *d = (v % 10) as u8;
-            carry = v / 10;
-        }
-        while carry > 0 {
-            digits.push((carry % 10) as u8);
-            carry /= 10;
-        }
-    }
-    let s: String = digits.into_iter().rev().map(|d| (b'0' + d) as char).collect();
-    Some(s)
 }
 
 pub fn pow2_decimal(bits: u16) -> String {
@@ -160,6 +81,7 @@ pub fn is_smt_int_const(smt: &str) -> bool {
     false
 }
 
+#[cfg(test)]
 fn tokenize(src: &str) -> Option<Vec<Tok>> {
     let bytes = src.as_bytes();
     let mut i = 0usize;
@@ -249,13 +171,13 @@ fn tokenize(src: &str) -> Option<Vec<Tok>> {
         }
         if i + 1 < bytes.len() {
             let two = &src[i..i + 2];
-            if matches!(two, ">=" | "<=" | "==" | "!=" | "&&" | "||") {
+            if matches!(two, ">=" | "<=" | "==" | "!=" | "&&" | "||" | "<<" | ">>") {
                 toks.push(Tok::Op(two.to_string()));
                 i += 2;
                 continue;
             }
         }
-        if matches!(b, b'>' | b'<' | b'+' | b'-' | b'*' | b'/' | b'%' | b'!') {
+        if matches!(b, b'>' | b'<' | b'+' | b'-' | b'*' | b'/' | b'%' | b'!' | b'&' | b'|' | b'^' | b'~') {
             toks.push(Tok::Op((b as char).to_string()));
             i += 1;
             continue;
@@ -323,11 +245,13 @@ fn tokenize(src: &str) -> Option<Vec<Tok>> {
     Some(toks)
 }
 
+#[cfg(test)]
 struct Parser<'a> {
     toks: &'a [Tok],
     pos: usize,
 }
 
+#[cfg(test)]
 impl<'a> Parser<'a> {
     fn peek(&self) -> Option<&'a Tok> {
         self.toks.get(self.pos)
@@ -382,24 +306,85 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_cmp(&mut self) -> Option<ExprAst> {
-        let lhs = self.parse_add()?;
+        let lhs = self.parse_bitor()?;
         if let Some(Tok::Op(op)) = self.peek() {
             let cmp = match op.as_str() {
                 "==" => BinOp::Eq,
-                "!=" => BinOp::Ne,
+                "!=" => BinOp::NotEq,
                 "<" => BinOp::Lt,
-                "<=" => BinOp::Le,
+                "<=" => BinOp::LtEq,
                 ">" => BinOp::Gt,
-                ">=" => BinOp::Ge,
+                ">=" => BinOp::GtEq,
                 _ => return Some(lhs),
             };
             self.next();
-            let rhs = self.parse_add()?;
+            let rhs = self.parse_bitor()?;
             return Some(ExprAst::Binary {
                 op: cmp,
                 left: Box::new(lhs),
                 right: Box::new(rhs),
             });
+        }
+        Some(lhs)
+    }
+
+    fn parse_bitor(&mut self) -> Option<ExprAst> {
+        let mut lhs = self.parse_bitxor()?;
+        while matches!(self.peek(), Some(Tok::Op(op)) if op == "|") {
+            self.next();
+            let rhs = self.parse_bitxor()?;
+            lhs = ExprAst::Binary {
+                op: BinOp::BitOr,
+                left: Box::new(lhs),
+                right: Box::new(rhs),
+            };
+        }
+        Some(lhs)
+    }
+
+    fn parse_bitxor(&mut self) -> Option<ExprAst> {
+        let mut lhs = self.parse_bitand()?;
+        while matches!(self.peek(), Some(Tok::Op(op)) if op == "^") {
+            self.next();
+            let rhs = self.parse_bitand()?;
+            lhs = ExprAst::Binary {
+                op: BinOp::BitXor,
+                left: Box::new(lhs),
+                right: Box::new(rhs),
+            };
+        }
+        Some(lhs)
+    }
+
+    fn parse_bitand(&mut self) -> Option<ExprAst> {
+        let mut lhs = self.parse_shift()?;
+        while matches!(self.peek(), Some(Tok::Op(op)) if op == "&") {
+            self.next();
+            let rhs = self.parse_shift()?;
+            lhs = ExprAst::Binary {
+                op: BinOp::BitAnd,
+                left: Box::new(lhs),
+                right: Box::new(rhs),
+            };
+        }
+        Some(lhs)
+    }
+
+    fn parse_shift(&mut self) -> Option<ExprAst> {
+        let mut lhs = self.parse_add()?;
+        while let Some(Tok::Op(op)) = self.peek() {
+            let bin = match op.as_str() {
+                "<<" => BinOp::Shl,
+                ">>" => BinOp::Shr,
+                _ => break,
+            };
+            self.next();
+            let rhs = self.parse_add()?;
+            lhs = ExprAst::Binary {
+                op: bin,
+                left: Box::new(lhs),
+                right: Box::new(rhs),
+            };
         }
         Some(lhs)
     }
@@ -458,6 +443,14 @@ impl<'a> Parser<'a> {
                 let inner = self.parse_unary()?;
                 return Some(ExprAst::Unary {
                     op: UnaryOp::Not,
+                    expr: Box::new(inner),
+                });
+            }
+            if op == "~" {
+                self.next();
+                let inner = self.parse_unary()?;
+                return Some(ExprAst::Unary {
+                    op: UnaryOp::BitNot,
                     expr: Box::new(inner),
                 });
             }
@@ -569,6 +562,7 @@ impl<'a> Parser<'a> {
     }
 }
 
+#[cfg(test)]
 pub fn parse_expr(src: &str) -> Option<ExprAst> {
     let toks = tokenize(src)?;
     if toks.is_empty() {
@@ -659,5 +653,67 @@ fn collect_idents_in_index(ast: &ExprAst, known_non_index: &BTreeSet<String>, ou
             }
         }
         _ => {}
+    }
+}
+
+/// Converts a typed `MirValue` directly into `ExprAst` without string re-parsing.
+pub fn from_mir_value(v: &zork_ir::mir::MirValue) -> ExprAst {
+    use zork_ir::mir::{split_int_suffix, MirValue};
+    match v {
+        MirValue::Local(name) => ExprAst::Ident(name.clone()),
+        MirValue::Field { base, field } => ExprAst::FieldAccess {
+            base: Box::new(ExprAst::Ident(base.clone())),
+            field: field.clone(),
+        },
+        MirValue::Index { base, index } => ExprAst::Index {
+            base: Box::new(from_mir_value(base)),
+            index: Box::new(from_mir_value(index)),
+        },
+        MirValue::MapLiteral(entries) => ExprAst::DictLiteral(
+            entries
+                .iter()
+                .map(|(k, val)| (from_mir_value(k), from_mir_value(val)))
+                .collect(),
+        ),
+        MirValue::ArrayLiteral(items) => ExprAst::DictLiteral(
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, val)| (ExprAst::Int(i.to_string()), from_mir_value(val)))
+                .collect(),
+        ),
+        MirValue::Not(inner) => ExprAst::Unary {
+            op: UnaryOp::Not,
+            expr: Box::new(from_mir_value(inner)),
+        },
+        MirValue::BitNot(inner) => ExprAst::Unary {
+            op: UnaryOp::BitNot,
+            expr: Box::new(from_mir_value(inner)),
+        },
+        MirValue::Binary { op, lhs, rhs } => ExprAst::Binary {
+            op: *op,
+            left: Box::new(from_mir_value(lhs)),
+            right: Box::new(from_mir_value(rhs)),
+        },
+        MirValue::Bool(b) => ExprAst::Bool(*b),
+        MirValue::Int(raw) => {
+            let (digits, _) = split_int_suffix(raw);
+            let (neg, mag) = match digits.strip_prefix('-') {
+                Some(rest) => (true, rest),
+                None => (false, digits),
+            };
+            let normalized = hex_to_decimal_string(mag).unwrap_or_else(|| mag.replace('_', ""));
+            if neg {
+                ExprAst::Unary {
+                    op: UnaryOp::Neg,
+                    expr: Box::new(ExprAst::Int(normalized)),
+                }
+            } else {
+                ExprAst::Int(normalized)
+            }
+        }
+        MirValue::Str(s) => ExprAst::Str(s.clone()),
+        MirValue::Caller => ExprAst::Ident("caller".to_string()),
+        MirValue::Owner => ExprAst::Ident("owner".to_string()),
     }
 }

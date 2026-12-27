@@ -4,19 +4,18 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use zork_ir::{ZirMetadata, ZirModule};
+use zork_ir::mir::{MirExpr, MirModule};
 
 use crate::encoder::{
     emit_action_step_query, emit_any_action_transition, emit_initial_constraints, ActionStepCtx,
     EncodeMode, SmtBuilder, SymState,
 };
-use crate::expr::parse_expr;
 use crate::model::ContractModel;
 use crate::VerifyOutcome;
 
-pub fn generate_smtlib_with_meta(module: &ZirModule, meta: &ZirMetadata) -> String {
-    let model = ContractModel::build(module, meta);
-    let (smt, _) = build_k1_query_inner(module, &model);
+pub fn generate_smtlib_from_mir(mir: &MirModule) -> String {
+    let model = ContractModel::build(mir);
+    let (smt, _) = build_k1_query_inner(mir, &model);
     smt
 }
 
@@ -24,13 +23,13 @@ struct K1QueryMeta {
     checked_count: usize,
     skipped_invs: Vec<String>,
     skipped_ensures: Vec<(String, String)>,
-    encodable_invs: Vec<(String, String)>,
+    encodable_invs: Vec<(String, MirExpr)>,
 }
 
-fn build_k1_query_inner(module: &ZirModule, model: &ContractModel) -> (String, K1QueryMeta) {
+fn build_k1_query_inner(mir: &MirModule, model: &ContractModel) -> (String, K1QueryMeta) {
     let mut b = SmtBuilder::new();
     b.out
-        .push_str(&format!("; Zork SMT-LIB2 verification query for {}\n", module.name));
+        .push_str(&format!("; Zork SMT-LIB2 verification query for {}\n", mir.name));
     b.out.push_str(&format!("(set-logic {})\n", model.logic_name()));
 
     let s0 = SymState::from_model_vars(model, None);
@@ -40,7 +39,7 @@ fn build_k1_query_inner(module: &ZirModule, model: &ContractModel) -> (String, K
     let base_saved_scope = b.scope.clone();
     let base_saved_env = b.save_env();
     b.out.push_str("(push 1)\n");
-    emit_initial_constraints(&mut b, module, model, &s0, true);
+    emit_initial_constraints(&mut b, model, &s0, true);
     let init_scope = b.scope.clone();
     b.emit_scope_domain_bounds(model, &s0, &init_scope);
     b.out.push_str("(echo \"INIT_CHECK\")\n");
@@ -48,9 +47,9 @@ fn build_k1_query_inner(module: &ZirModule, model: &ContractModel) -> (String, K
 
     let mut checked_count = 0usize;
     let mut skipped_invs = Vec::new();
-    let mut encodable_invs: Vec<(String, String)> = Vec::new();
+    let mut encodable_invs: Vec<(String, MirExpr)> = Vec::new();
 
-    for inv in &module.invariants {
+    for inv in &mir.metadata.invariants {
         b.out
             .push_str(&format!("; invariant {}: {}\n", inv.name, inv.condition));
         b.out.push_str("(push 1)\n");
@@ -79,22 +78,23 @@ fn build_k1_query_inner(module: &ZirModule, model: &ContractModel) -> (String, K
     b.restore_env(base_saved_env);
 
     let mut skipped_ensures = Vec::new();
-    if (!encodable_invs.is_empty() || model.has_any_ensures) && !module.actions.is_empty() {
+    if (!encodable_invs.is_empty() || model.has_any_ensures) && !model.actions.is_empty() {
         b.out.push_str("; === Inductive Steps (k=1) ===\n");
-        emit_initial_constraints(&mut b, module, model, &s0, false);
-        for (action_idx, action) in module.actions.iter().enumerate() {
-            let param_types: std::collections::BTreeMap<&str, &str> = action
+        emit_initial_constraints(&mut b, model, &s0, false);
+        for (action_idx, action) in model.actions.iter().enumerate() {
+            let param_types: std::collections::BTreeMap<&str, &zork_ir::mir::MirType> = action
                 .params
                 .iter()
-                .map(|p| (p.name.as_str(), p.ty.as_str()))
+                .map(|p| (p.name.as_str(), &p.ty))
                 .collect();
-            let action_mutated = model.collect_action_mutated_symbols(action, module);
-            let target_invs: Vec<(String, String)> = encodable_invs
+            let action_mutated = model.collect_action_mutated_symbols(action);
+            let target_invs: Vec<(String, MirExpr)> = encodable_invs
                 .iter()
                 .filter(|(_, cond)| {
                     model
                         .collect_expr_symbols(cond, &param_types)
-                        .is_none_or(|refs| refs.iter().any(|s| action_mutated.contains(s)))
+                        .iter()
+                        .any(|s| action_mutated.contains(s))
                 })
                 .cloned()
                 .collect();
@@ -126,13 +126,13 @@ fn build_k1_query_inner(module: &ZirModule, model: &ContractModel) -> (String, K
     )
 }
 
-pub fn verify_module_with_meta(module: &ZirModule, meta: &ZirMetadata) -> VerifyOutcome {
-    let model = ContractModel::build(module, meta);
-    if module.invariants.is_empty() && !model.has_any_ensures {
+pub fn verify_mir_module(mir: &MirModule) -> VerifyOutcome {
+    let model = ContractModel::build(mir);
+    if mir.metadata.invariants.is_empty() && !model.has_any_ensures {
         return VerifyOutcome::Proved;
     }
 
-    let (smt, k1_meta) = build_k1_query_inner(module, &model);
+    let (smt, k1_meta) = build_k1_query_inner(mir, &model);
     if k1_meta.checked_count == 0 {
         let mut msg = Vec::new();
         if !k1_meta.skipped_invs.is_empty() {
@@ -230,7 +230,7 @@ pub fn verify_module_with_meta(module: &ZirModule, meta: &ZirMetadata) -> Verify
             let label = match current_check.take() {
                 Some(PendingCheck::Base(n)) => n,
                 Some(PendingCheck::Step(idx, n)) => {
-                    let act = module
+                    let act = model
                         .actions
                         .get(idx)
                         .map(|a| a.name.as_str())
@@ -238,7 +238,7 @@ pub fn verify_module_with_meta(module: &ZirModule, meta: &ZirMetadata) -> Verify
                     format!("{act}:{n}")
                 }
                 Some(PendingCheck::Ensure(idx, ei)) => {
-                    let act = module
+                    let act = model
                         .actions
                         .get(idx)
                         .map(|a| a.name.as_str())
@@ -256,12 +256,11 @@ pub fn verify_module_with_meta(module: &ZirModule, meta: &ZirMetadata) -> Verify
     }
 
     if let Some(inv_name) = failed_inv {
-        return build_base_counterexample(module, &model, &inv_name);
+        return build_base_counterexample(mir, &model, &inv_name);
     }
 
     if let Some((action_idx, ens_idx)) = failed_ens {
         return build_ensures_counterexample(
-            module,
             &model,
             &k1_meta.encodable_invs,
             action_idx,
@@ -272,7 +271,7 @@ pub fn verify_module_with_meta(module: &ZirModule, meta: &ZirMetadata) -> Verify
     if !failed_steps.is_empty() {
         let mut bmc_base1_unsat = false;
         for depth in 1..=3 {
-            match run_bmc_depth(module, &model, &k1_meta.encodable_invs, depth) {
+            match run_bmc_depth(mir, &model, &k1_meta.encodable_invs, depth) {
                 BmcResult::Counterexample(ce) => return VerifyOutcome::Counterexample(ce),
                 BmcResult::AllUnsat => {
                     if depth == 1 {
@@ -287,7 +286,7 @@ pub fn verify_module_with_meta(module: &ZirModule, meta: &ZirMetadata) -> Verify
             }
         }
 
-        match run_k2_induction(module, &model, &k1_meta.encodable_invs, &failed_steps) {
+        match run_k2_induction(mir, &model, &k1_meta.encodable_invs, &failed_steps) {
             K2Result::AllUnsat => {
                 if bmc_base1_unsat
                     && k1_meta.skipped_invs.is_empty()
@@ -299,7 +298,7 @@ pub fn verify_module_with_meta(module: &ZirModule, meta: &ZirMetadata) -> Verify
             }
             K2Result::Counterexample(action_idx, inv_name) => {
                 return build_step_counterexample(
-                    module,
+                    mir,
                     &model,
                     &k1_meta.encodable_invs,
                     action_idx,
@@ -352,51 +351,59 @@ pub fn verify_module_with_meta(module: &ZirModule, meta: &ZirMetadata) -> Verify
 }
 
 fn build_base_counterexample(
-    module: &ZirModule,
+    mir: &MirModule,
     model: &ContractModel,
     inv_name: &str,
 ) -> VerifyOutcome {
-    let cond = module
+    let cond = mir
+        .metadata
         .invariants
         .iter()
         .find(|i| i.name == inv_name)
-        .map(|i| i.condition.as_str())
-        .unwrap_or("");
+        .map(|i| &i.condition);
     let mut b = SmtBuilder::new();
     b.out.push_str(&format!("(set-logic {})\n", model.logic_name()));
     let s0 = SymState::from_model_vars(model, None);
     b.emit_state_decls(model, &s0);
-    emit_initial_constraints(&mut b, module, model, &s0, true);
-    if let Some(expr) = b.encode_invariant_skolem(cond, model, &s0) {
-        let sc = b.scope.clone();
-        b.emit_scope_domain_bounds(model, &s0, &sc);
-        b.out
-            .push_str(&format!("(assert (not {expr}))\n(check-sat)\n(get-model)\n"));
+    emit_initial_constraints(&mut b, model, &s0, true);
+    if let Some(cond_ast) = cond {
+        if let Some(expr) = b.encode_invariant_skolem(cond_ast, model, &s0) {
+            let sc = b.scope.clone();
+            b.emit_scope_domain_bounds(model, &s0, &sc);
+            b.out
+                .push_str(&format!("(assert (not {expr}))\n(check-sat)\n(get-model)\n"));
+        }
     }
+    let cond_str = cond.map(|c| c.to_string()).unwrap_or_default();
     let z3_out = run_z3(&b.out).unwrap_or_default();
-    VerifyOutcome::Counterexample(format!("invariant '{inv_name}' ({cond}) violated:\n{z3_out}"))
+    VerifyOutcome::Counterexample(format!(
+        "invariant '{inv_name}' ({cond_str}) violated:\n{z3_out}"
+    ))
 }
 
 fn build_step_counterexample(
-    module: &ZirModule,
+    mir: &MirModule,
     model: &ContractModel,
-    encodable_invs: &[(String, String)],
+    encodable_invs: &[(String, MirExpr)],
     action_idx: usize,
     inv_name: &str,
 ) -> VerifyOutcome {
-    let action = &module.actions[action_idx];
-    let cond = module
+    let action = &model.actions[action_idx];
+    let Some(cond) = mir
+        .metadata
         .invariants
         .iter()
         .find(|i| i.name == inv_name)
-        .map(|i| i.condition.as_str())
-        .unwrap_or("");
-    let target_invs = vec![(inv_name.to_string(), cond.to_string())];
+        .map(|i| i.condition.clone())
+    else {
+        return VerifyOutcome::Unknown(format!("missing invariant '{inv_name}'"));
+    };
+    let target_invs = vec![(inv_name.to_string(), cond.clone())];
     let mut b = SmtBuilder::new();
     b.out.push_str(&format!("(set-logic {})\n", model.logic_name()));
     let s0 = SymState::from_model_vars(model, None);
     b.emit_state_decls(model, &s0);
-    emit_initial_constraints(&mut b, module, model, &s0, false);
+    emit_initial_constraints(&mut b, model, &s0, false);
     let ctx = ActionStepCtx {
         action,
         action_idx,
@@ -416,25 +423,22 @@ fn build_step_counterexample(
 }
 
 fn build_ensures_counterexample(
-    module: &ZirModule,
     model: &ContractModel,
-    encodable_invs: &[(String, String)],
+    encodable_invs: &[(String, MirExpr)],
     action_idx: usize,
     ens_idx: usize,
 ) -> VerifyOutcome {
-    let action = &module.actions[action_idx];
+    let action = &model.actions[action_idx];
     let ens_expr = model
         .action_ensures
         .get(&action.name)
-        .and_then(|v| v.get(ens_idx))
-        .cloned()
-        .unwrap_or_default();
+        .and_then(|v| v.get(ens_idx));
 
     let mut b = SmtBuilder::new();
     b.out.push_str(&format!("(set-logic {})\n", model.logic_name()));
     let s0 = SymState::from_model_vars(model, None);
     b.emit_state_decls(model, &s0);
-    emit_initial_constraints(&mut b, module, model, &s0, false);
+    emit_initial_constraints(&mut b, model, &s0, false);
 
     if let Some((entry_state, post_state, conds)) =
         crate::encoder::execute_action_transition(&mut b, action, action_idx, model, &s0)
@@ -450,10 +454,10 @@ fn build_ensures_counterexample(
         for c in conds {
             b.out.push_str(&format!("(assert {c})\n"));
         }
-        if let Some(ast) = parse_expr(&ens_expr) {
+        if let Some(ast) = ens_expr {
             let mut g = Vec::new();
             if let Some((ens_smt, _)) = b.encode_expr(
-                &ast,
+                ast,
                 model,
                 &post_state,
                 Some(&entry_state),
@@ -466,9 +470,10 @@ fn build_ensures_counterexample(
             }
         }
     }
+    let ens_str = ens_expr.map(|e| e.to_string()).unwrap_or_default();
     let z3_out = run_z3(&b.out).unwrap_or_default();
     VerifyOutcome::Counterexample(format!(
-        "postcondition '{ens_expr}' violated by action '{}':\n{z3_out}",
+        "postcondition '{ens_str}' violated by action '{}':\n{z3_out}",
         action.name
     ))
 }
@@ -480,25 +485,25 @@ enum BmcResult {
 }
 
 fn run_bmc_depth(
-    module: &ZirModule,
+    mir: &MirModule,
     model: &ContractModel,
-    encodable_invs: &[(String, String)],
+    encodable_invs: &[(String, MirExpr)],
     depth: usize,
 ) -> BmcResult {
-    if module.actions.is_empty() || encodable_invs.is_empty() {
+    if model.actions.is_empty() || encodable_invs.is_empty() {
         return BmcResult::AllUnsat;
     }
 
     let mut b = SmtBuilder::new();
     b.out.push_str(&format!(
         "; BMC depth {depth} for {}\n(set-logic {})\n",
-        module.name,
+        mir.name,
         model.logic_name()
     ));
 
     let s0 = SymState::from_model_vars(model, None);
     b.emit_state_decls(model, &s0);
-    emit_initial_constraints(&mut b, module, model, &s0, true);
+    emit_initial_constraints(&mut b, model, &s0, true);
 
     let mut states = vec![s0];
     let mut step_choices: Vec<(String, Vec<(usize, String)>)> = Vec::new();
@@ -506,8 +511,7 @@ fn run_bmc_depth(
         let next_s = SymState::from_model_vars(model, Some(&format!("__bmc{}", t + 1)));
         b.emit_state_decls(model, &next_s);
         let choice_sym = format!("__bmc_choice_{t}");
-        let active =
-            emit_any_action_transition(&mut b, module, model, &states[t], &next_s, &choice_sym);
+        let active = emit_any_action_transition(&mut b, model, &states[t], &next_s, &choice_sym);
         if active.is_empty() {
             return BmcResult::AllUnsat;
         }
@@ -560,36 +564,31 @@ fn run_bmc_depth(
         let cond = encodable_invs
             .iter()
             .find(|(n, _)| n == &inv_name)
-            .map(|(_, c)| c.as_str())
-            .unwrap_or("");
+            .map(|(_, c)| c);
         let mut mb = SmtBuilder::new();
         mb.out.push_str(&format!("(set-logic {})\n", model.logic_name()));
         let s0 = SymState::from_model_vars(model, None);
         mb.emit_state_decls(model, &s0);
-        emit_initial_constraints(&mut mb, module, model, &s0, true);
+        emit_initial_constraints(&mut mb, model, &s0, true);
         let mut m_states = vec![s0];
         let mut m_choices = Vec::new();
         for t in 0..depth {
             let next_s = SymState::from_model_vars(model, Some(&format!("__bmc{}", t + 1)));
             mb.emit_state_decls(model, &next_s);
             let choice_sym = format!("__bmc_choice_{t}");
-            let active = emit_any_action_transition(
-                &mut mb,
-                module,
-                model,
-                &m_states[t],
-                &next_s,
-                &choice_sym,
-            );
+            let active =
+                emit_any_action_transition(&mut mb, model, &m_states[t], &next_s, &choice_sym);
             m_choices.push((choice_sym, active));
             m_states.push(next_s);
         }
         let m_last = m_states.last().expect("non-empty");
-        if let Some(expr) = mb.encode_invariant_skolem(cond, model, m_last) {
-            let cur = mb.scope.clone();
-            mb.emit_scope_domain_bounds(model, &m_states[0], &cur);
-            mb.out
-                .push_str(&format!("(assert (not {expr}))\n(check-sat)\n(get-model)\n"));
+        if let Some(cond_ast) = cond {
+            if let Some(expr) = mb.encode_invariant_skolem(cond_ast, model, m_last) {
+                let cur = mb.scope.clone();
+                mb.emit_scope_domain_bounds(model, &m_states[0], &cur);
+                mb.out
+                    .push_str(&format!("(assert (not {expr}))\n(check-sat)\n(get-model)\n"));
+            }
         }
         let z3_model = run_z3(&mb.out).unwrap_or_default();
         let trace = extract_bmc_trace(&z3_model, &m_choices);
@@ -598,8 +597,9 @@ fn run_bmc_depth(
         } else {
             trace.join(" -> ")
         };
+        let cond_str = cond.map(|c| c.to_string()).unwrap_or_default();
         return BmcResult::Counterexample(format!(
-            "invariant '{inv_name}' ({cond}) violated after {depth} step(s) [{trace_str}]:\n{z3_model}"
+            "invariant '{inv_name}' ({cond_str}) violated after {depth} step(s) [{trace_str}]:\n{z3_model}"
         ));
     }
 
@@ -638,26 +638,26 @@ enum K2Result {
 }
 
 fn run_k2_induction(
-    module: &ZirModule,
+    mir: &MirModule,
     model: &ContractModel,
-    encodable_invs: &[(String, String)],
+    encodable_invs: &[(String, MirExpr)],
     failed_steps: &[(usize, String)],
 ) -> K2Result {
     let mut b = SmtBuilder::new();
     b.out.push_str(&format!(
         "; k=2 inductive step for {}\n(set-logic {})\n",
-        module.name,
+        mir.name,
         model.logic_name()
     ));
 
     let s0 = SymState::from_model_vars(model, None);
     b.emit_state_decls(model, &s0);
-    emit_initial_constraints(&mut b, module, model, &s0, false);
+    emit_initial_constraints(&mut b, model, &s0, false);
 
     // T(S_0, S_1)
     let s1 = SymState::from_model_vars(model, Some("__k2_s1"));
     b.emit_state_decls(model, &s1);
-    let active = emit_any_action_transition(&mut b, module, model, &s0, &s1, "__k2_choice0");
+    let active = emit_any_action_transition(&mut b, model, &s0, &s1, "__k2_choice0");
     if active.is_empty() {
         return K2Result::AllUnsat;
     }
@@ -677,8 +677,8 @@ fn run_k2_induction(
     }
 
     for action_idx in unique_actions {
-        let action = &module.actions[action_idx];
-        let targets: Vec<(String, String)> = failed_steps
+        let action = &model.actions[action_idx];
+        let targets: Vec<(String, MirExpr)> = failed_steps
             .iter()
             .filter(|(i, _)| *i == action_idx)
             .filter_map(|(_, inv_name)| {
@@ -723,7 +723,7 @@ fn run_k2_induction(
         } else if line == "unknown" || line.starts_with("(error") {
             let label = cur
                 .take()
-                .map(|(i, n)| format!("{}:{n}", module.actions[i].name))
+                .map(|(i, n)| format!("{}:{n}", model.actions[i].name))
                 .unwrap_or_else(|| "k2".to_string());
             return K2Result::Unknown(format!("k=2 {label}: {line}"));
         }

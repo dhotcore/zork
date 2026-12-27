@@ -2,13 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use zork_ir::{ZirAction, ZirInstr, ZirModule, ZirParam};
-
 use crate::expr::{
     as_dotted_name, collect_free_index_idents, is_smt_int_const, is_smt_nonzero_int_const,
-    parse_expr, parse_smt_int_const, pow2_decimal, split_index_chain, BinOp, ExprAst, UnaryOp,
+    parse_smt_int_const, pow2_decimal, split_index_chain, BinOp, ExprAst, UnaryOp,
 };
-use crate::model::{parse_type_str_to_kind, ContractModel, StateVar, ValueKind};
+use zork_ir::mir::MirType;
+
+use crate::model::{
+    ast_root_ident, mir_type_to_kind, ContractModel, StateVar, ValueKind, VerifyAction,
+    VerifyInstr, VerifyParam,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncodeMode {
@@ -321,32 +324,34 @@ impl SmtBuilder {
 
     pub fn bind_params(
         &mut self,
-        params: &[ZirParam],
+        params: &[VerifyParam],
         model: &ContractModel,
         state: &mut SymState,
         prefix: &str,
     ) {
         for p in params {
-            if let Some(kind) = parse_type_str_to_kind(&p.ty, &model.enum_sizes) {
+            if let Some(kind) = mir_type_to_kind(&p.ty, None, &model.enum_sizes) {
                 let sym = self.fresh_name(&format!("{prefix}_{}", p.name));
                 self.emit_decl_with_bounds(&sym, &kind, false);
                 state.scalar_params.insert(p.name.clone(), (sym, kind));
-            } else if model.records.contains_key(&p.ty) {
-                if model.multi_instance_records.contains(&p.ty) {
-                    let inst = self.fresh_name(&format!("{prefix}_inst_{}", p.name));
-                    self.out.push_str(&format!("(declare-const {inst} Int)\n"));
-                    self.scope
-                        .inst_ids
-                        .entry(p.ty.clone())
-                        .or_default()
-                        .insert(inst.clone());
-                    state
-                        .param_records
-                        .insert(p.name.clone(), (p.ty.clone(), Some(inst)));
-                } else {
-                    state
-                        .param_records
-                        .insert(p.name.clone(), (p.ty.clone(), None));
+            } else if let MirType::Record(rec_name) = &p.ty {
+                if model.records.contains_key(rec_name) {
+                    if model.multi_instance_records.contains(rec_name) {
+                        let inst = self.fresh_name(&format!("{prefix}_inst_{}", p.name));
+                        self.out.push_str(&format!("(declare-const {inst} Int)\n"));
+                        self.scope
+                            .inst_ids
+                            .entry(rec_name.clone())
+                            .or_default()
+                            .insert(inst.clone());
+                        state
+                            .param_records
+                            .insert(p.name.clone(), (rec_name.clone(), Some(inst)));
+                    } else {
+                        state
+                            .param_records
+                            .insert(p.name.clone(), (rec_name.clone(), None));
+                    }
                 }
             }
         }
@@ -428,6 +433,7 @@ impl SmtBuilder {
         };
         match ast {
             ExprAst::Int(n) => Some((n.clone(), default_uint)),
+            ExprAst::Decimal(_) => None,
             ExprAst::Bool(b) => Some((b.to_string(), ValueKind::Bool)),
             ExprAst::Str(s) => Some((self.intern_str(s), default_uint)),
             ExprAst::Old(inner) => {
@@ -460,15 +466,13 @@ impl SmtBuilder {
                     ));
                 }
                 if let Some((val_expr, kind)) = model.consts.get(name) {
-                    let parsed = parse_expr(val_expr)?;
                     let (smt, _) =
-                        self.encode_expr(&parsed, model, state, pre_state, mode, guards, path_cond)?;
+                        self.encode_expr(val_expr, model, state, pre_state, mode, guards, path_cond)?;
                     return Some((smt, kind.clone()));
                 }
                 if let Some(role_target) = model.roles.get(name) {
-                    let parsed = parse_expr(role_target)?;
                     return self.encode_expr(
-                        &parsed, model, state, pre_state, mode, guards, path_cond,
+                        role_target, model, state, pre_state, mode, guards, path_cond,
                     );
                 }
                 if let Some(sym) = model.alias_to_sym.get(name) {
@@ -583,6 +587,17 @@ impl SmtBuilder {
                         Some((format!("(- {inner})"), ValueKind::Signed { bits }))
                     }
                     UnaryOp::Not => Some((format!("(not {inner})"), ValueKind::Bool)),
+                    UnaryOp::BitNot => match mode {
+                        EncodeMode::Effect => {
+                            let res_kind = match kind {
+                                ValueKind::Unsigned { .. } | ValueKind::Signed { .. } => kind,
+                                _ => default_uint,
+                            };
+                            let nl = self.fresh_unconstrained("__bit_not", &res_kind, false);
+                            Some((nl, res_kind))
+                        }
+                        EncodeMode::Precondition | EncodeMode::Invariant => None,
+                    },
                 }
             }
             ExprAst::Binary { op, left, right } => {
@@ -594,11 +609,11 @@ impl SmtBuilder {
                     BinOp::Or => Some((format!("(or {lhs} {rhs})"), ValueKind::Bool)),
                     BinOp::And => Some((format!("(and {lhs} {rhs})"), ValueKind::Bool)),
                     BinOp::Eq => Some((format!("(= {lhs} {rhs})"), ValueKind::Bool)),
-                    BinOp::Ne => Some((format!("(distinct {lhs} {rhs})"), ValueKind::Bool)),
+                    BinOp::NotEq => Some((format!("(distinct {lhs} {rhs})"), ValueKind::Bool)),
                     BinOp::Lt => Some((format!("(< {lhs} {rhs})"), ValueKind::Bool)),
-                    BinOp::Le => Some((format!("(<= {lhs} {rhs})"), ValueKind::Bool)),
+                    BinOp::LtEq => Some((format!("(<= {lhs} {rhs})"), ValueKind::Bool)),
                     BinOp::Gt => Some((format!("(> {lhs} {rhs})"), ValueKind::Bool)),
-                    BinOp::Ge => Some((format!("(>= {lhs} {rhs})"), ValueKind::Bool)),
+                    BinOp::GtEq => Some((format!("(>= {lhs} {rhs})"), ValueKind::Bool)),
                     BinOp::Add => {
                         let res_kind = if lkind.is_unsigned() && rkind.is_unsigned() {
                             default_uint
@@ -711,6 +726,33 @@ impl SmtBuilder {
                             }
                         }
                     }
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                        let unsigned = lkind.is_unsigned() && rkind.is_unsigned();
+                        let res_kind = if unsigned {
+                            default_uint
+                        } else {
+                            ValueKind::Signed { bits: None }
+                        };
+                        match mode {
+                            EncodeMode::Effect => {
+                                if matches!(op, BinOp::Shl | BinOp::Shr) {
+                                    if let Ok(shift) = rhs.parse::<u32>() {
+                                        if shift <= 63 && unsigned {
+                                            let factor = 1u64 << shift;
+                                            let smt_op = if *op == BinOp::Shl { "*" } else { "div" };
+                                            return Some((
+                                                format!("({smt_op} {lhs} {factor})"),
+                                                res_kind,
+                                            ));
+                                        }
+                                    }
+                                }
+                                let nl = self.fresh_unconstrained("__bit_op", &res_kind, false);
+                                Some((nl, res_kind))
+                            }
+                            EncodeMode::Precondition | EncodeMode::Invariant => None,
+                        }
+                    }
                 }
             }
             ExprAst::Call { name, args } => {
@@ -783,24 +825,23 @@ impl SmtBuilder {
     /// Encodes an invariant refutation `(not <inv>)` using fresh Skolem IDs/keys (added to `self.scope`).
     pub fn encode_invariant_skolem(
         &mut self,
-        cond: &str,
+        ast: &ExprAst,
         model: &ContractModel,
         state: &SymState,
     ) -> Option<String> {
-        let ast = parse_expr(cond)?;
         let mut multi_aliases: BTreeMap<(String, String), String> = BTreeMap::new();
-        self.collect_multi_aliases(&ast, model, &mut multi_aliases);
+        self.collect_multi_aliases(ast, model, &mut multi_aliases);
 
-        let free_indices = self.collect_inv_free_indices(&ast, model);
+        let free_indices = self.collect_inv_free_indices(ast, model);
         let mut array_index_bounds: BTreeMap<String, Option<u64>> = BTreeMap::new();
-        self.collect_index_bounds(&ast, model, &free_indices, &mut array_index_bounds);
+        self.collect_index_bounds(ast, model, &free_indices, &mut array_index_bounds);
         let mut index_field_syms: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        self.collect_index_field_syms(&ast, model, &free_indices, &mut index_field_syms);
+        self.collect_index_field_syms(ast, model, &free_indices, &mut index_field_syms);
 
         if multi_aliases.is_empty() && free_indices.is_empty() {
             let mut guards = Vec::new();
             let (expr, kind) = self.encode_expr(
-                &ast,
+                ast,
                 model,
                 state,
                 None,
@@ -808,7 +849,7 @@ impl SmtBuilder {
                 &mut guards,
                 None,
             )?;
-            if kind != ValueKind::Bool && !is_boolean_expr(&ast) {
+            if kind != ValueKind::Bool && !is_boolean_expr(ast) {
                 return None;
             }
             return Some(expr);
@@ -856,8 +897,8 @@ impl SmtBuilder {
         }
 
         let mut guards = Vec::new();
-        let body = self.encode_inv_ast(&ast, model, &inv_state, &alias_to_inst, &mut guards)?;
-        if !is_boolean_expr(&ast) {
+        let body = self.encode_inv_ast(ast, model, &inv_state, &alias_to_inst, &mut guards)?;
+        if !is_boolean_expr(ast) {
             // Ensure boolean result even for single Bool field
             return Some(body);
         }
@@ -867,24 +908,21 @@ impl SmtBuilder {
     /// Instantiates an invariant positively as Induction Hypothesis over all relevant IDs/keys in `scope`.
     pub fn encode_invariant_ih(
         &mut self,
-        cond: &str,
+        ast: &ExprAst,
         model: &ContractModel,
         state: &SymState,
         scope: &ScopeIds,
     ) -> Vec<String> {
-        let Some(ast) = parse_expr(cond) else {
-            return Vec::new();
-        };
         let mut multi_aliases: BTreeMap<(String, String), String> = BTreeMap::new();
-        self.collect_multi_aliases(&ast, model, &mut multi_aliases);
-        let free_indices = self.collect_inv_free_indices(&ast, model);
+        self.collect_multi_aliases(ast, model, &mut multi_aliases);
+        let free_indices = self.collect_inv_free_indices(ast, model);
         let mut index_field_syms: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        self.collect_index_field_syms(&ast, model, &free_indices, &mut index_field_syms);
+        self.collect_index_field_syms(ast, model, &free_indices, &mut index_field_syms);
 
         if multi_aliases.is_empty() && free_indices.is_empty() {
             let mut guards = Vec::new();
             if let Some((expr, _)) = self.encode_expr(
-                &ast,
+                ast,
                 model,
                 state,
                 None,
@@ -944,7 +982,7 @@ impl SmtBuilder {
         let mut alias_to_inst = BTreeMap::new();
         let mut inv_state = state.clone();
         self.instantiate_ih_recursive(
-            &ast,
+            ast,
             model,
             &slots,
             0,
@@ -1234,6 +1272,7 @@ impl SmtBuilder {
                 match op {
                     UnaryOp::Neg => Some(format!("(- {inner})")),
                     UnaryOp::Not => Some(format!("(not {inner})")),
+                    UnaryOp::BitNot => None,
                 }
             }
             ExprAst::Binary { op, left, right } => {
@@ -1243,16 +1282,19 @@ impl SmtBuilder {
                     BinOp::Or => "or",
                     BinOp::And => "and",
                     BinOp::Eq => "=",
-                    BinOp::Ne => "distinct",
+                    BinOp::NotEq => "distinct",
                     BinOp::Lt => "<",
-                    BinOp::Le => "<=",
+                    BinOp::LtEq => "<=",
                     BinOp::Gt => ">",
-                    BinOp::Ge => ">=",
+                    BinOp::GtEq => ">=",
                     BinOp::Add => "+",
                     BinOp::Sub => "-",
                     BinOp::Mul => "*",
                     BinOp::Div => "div",
                     BinOp::Rem => "mod",
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                        return None;
+                    }
                 };
                 Some(format!("({smt_op} {l} {r})"))
             }
@@ -1265,7 +1307,7 @@ impl SmtBuilder {
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub fn exec_instrs(
         &mut self,
-        instrs: &[ZirInstr],
+        instrs: &[VerifyInstr],
         model: &ContractModel,
         state: &mut SymState,
         guards: &mut Vec<String>,
@@ -1282,20 +1324,18 @@ impl SmtBuilder {
             }
             let pc_ref = active_pc.as_deref();
             match instr {
-                ZirInstr::Let { name, expr } => {
-                    if let Some(parsed) = parse_expr(expr) {
-                        if let Some((val, kind)) = self.encode_expr(
-                            &parsed,
-                            model,
-                            state,
-                            None,
-                            EncodeMode::Effect,
-                            guards,
-                            pc_ref,
-                        ) {
-                            state.locals.insert(name.clone(), (val, kind));
-                            continue;
-                        }
+                VerifyInstr::Let { name, value } => {
+                    if let Some((val, kind)) = self.encode_expr(
+                        value,
+                        model,
+                        state,
+                        None,
+                        EncodeMode::Effect,
+                        guards,
+                        pc_ref,
+                    ) {
+                        state.locals.insert(name.clone(), (val, kind));
+                        continue;
                     }
                     let fallback_kind = ValueKind::Unsigned {
                         bits: None,
@@ -1305,25 +1345,25 @@ impl SmtBuilder {
                         self.fresh_unconstrained(&format!("__let_{name}"), &fallback_kind, false);
                     state.locals.insert(name.clone(), (sym, fallback_kind));
                 }
-                ZirInstr::Assign { target, expr } => {
-                    self.exec_assign(target, expr, model, state, guards, pc_ref);
+                VerifyInstr::Assign { target, value } => {
+                    self.exec_assign(target, value, model, state, guards, pc_ref);
                 }
-                ZirInstr::Mint { amount, to } => {
+                VerifyInstr::Mint { amount, to } => {
                     self.exec_mint(amount, to, model, state, guards, pc_ref);
                 }
-                ZirInstr::Burn { amount, from } => {
+                VerifyInstr::Burn { amount, from } => {
                     self.exec_burn(amount, from, model, state, guards, pc_ref);
                 }
-                ZirInstr::Transfer { amount, from, to } => {
+                VerifyInstr::Transfer { amount, from, to } => {
                     self.exec_transfer(amount, from, to, model, state, guards, pc_ref);
                 }
-                ZirInstr::Create { type_name } => {
+                VerifyInstr::Create { type_name } => {
                     self.exec_create(type_name, model, state);
                 }
-                ZirInstr::Destroy { target } => {
+                VerifyInstr::Destroy { target } => {
                     self.exec_destroy(target, model, state);
                 }
-                ZirInstr::If {
+                VerifyInstr::If {
                     cond,
                     then_effects,
                     else_effects,
@@ -1342,7 +1382,7 @@ impl SmtBuilder {
                         early_returns,
                     );
                 }
-                ZirInstr::ExternalCall { target } => {
+                VerifyInstr::ExternalCall { target } => {
                     self.exec_call(
                         target,
                         &[],
@@ -1354,7 +1394,7 @@ impl SmtBuilder {
                         reverted,
                     );
                 }
-                ZirInstr::CallWithArgs { target, args } => {
+                VerifyInstr::CallWithArgs { target, args } => {
                     self.exec_call(
                         target,
                         args,
@@ -1366,15 +1406,14 @@ impl SmtBuilder {
                         reverted,
                     );
                 }
-                ZirInstr::Fail { .. } => {
+                VerifyInstr::Fail { .. } => {
                     *reverted = true;
                     break;
                 }
-                ZirInstr::Return { value } => {
-                    let rv = value.as_deref().and_then(|v| {
-                        let ast = parse_expr(v)?;
+                VerifyInstr::Return { value } => {
+                    let rv = value.as_ref().and_then(|ast| {
                         self.encode_expr(
-                            &ast,
+                            ast,
                             model,
                             state,
                             None,
@@ -1392,36 +1431,31 @@ impl SmtBuilder {
                     )));
                     break;
                 }
-                ZirInstr::Ensure { .. } => {}
+                VerifyInstr::Ensure { .. } => {}
             }
         }
     }
 
     fn exec_assign(
         &mut self,
-        target: &str,
-        expr: &str,
+        target_ast: &ExprAst,
+        expr_ast: &ExprAst,
         model: &ContractModel,
         state: &mut SymState,
         guards: &mut Vec<String>,
         path_cond: Option<&str>,
     ) {
-        let Some(target_ast) = parse_expr(target) else {
-            return;
-        };
-        let encoded_rhs = parse_expr(expr).and_then(|ast| {
-            self.encode_expr(
-                &ast,
-                model,
-                state,
-                None,
-                EncodeMode::Effect,
-                guards,
-                path_cond,
-            )
-        });
+        let encoded_rhs = self.encode_expr(
+            expr_ast,
+            model,
+            state,
+            None,
+            EncodeMode::Effect,
+            guards,
+            path_cond,
+        );
 
-        if let ExprAst::Ident(local_name) = &target_ast {
+        if let ExprAst::Ident(local_name) = target_ast {
             if state.locals.contains_key(local_name) {
                 if let Some((rhs_smt, rhs_kind)) = encoded_rhs {
                     state.locals.insert(local_name.clone(), (rhs_smt, rhs_kind));
@@ -1435,7 +1469,7 @@ impl SmtBuilder {
             }
         }
 
-        let (root_ast, index_asts) = split_index_chain(&target_ast);
+        let (root_ast, index_asts) = split_index_chain(target_ast);
         let Some(dotted) = as_dotted_name(root_ast) else {
             return;
         };
@@ -1535,11 +1569,11 @@ impl SmtBuilder {
 
     fn resolve_balance_target(
         &self,
-        var: &str,
+        var: &ExprAst,
         model: &ContractModel,
         state: &SymState,
     ) -> Option<(StateVar, Option<String>)> {
-        let base = var.split('.').next().unwrap_or(var).trim();
+        let base = ast_root_ident(var)?;
         let (rec_ty, inst_opt) = state.param_records.get(base)?;
         let fields = model.records.get(rec_ty)?;
         let candidates: Vec<&StateVar> = fields
@@ -1547,8 +1581,8 @@ impl SmtBuilder {
             .filter_map(|f| {
                 let sym = format!("{}_{}", rec_ty.to_lowercase(), f.name);
                 let sv = model.state_var_map.get(&sym)?;
-                if f.ty == "Amount"
-                    || f.ty.starts_with("Amount<")
+                if f.raw_ty == "Amount"
+                    || f.raw_ty.starts_with("Amount<")
                     || f.name == "amount"
                     || f.name == "balance"
                 {
@@ -1567,24 +1601,22 @@ impl SmtBuilder {
 
     fn exec_mint(
         &mut self,
-        amount: &str,
-        to: &str,
+        amount: &ExprAst,
+        to: &ExprAst,
         model: &ContractModel,
         state: &mut SymState,
         guards: &mut Vec<String>,
         path_cond: Option<&str>,
     ) {
-        let amt_smt = parse_expr(amount).and_then(|ast| {
-            self.encode_expr(
-                &ast,
-                model,
-                state,
-                None,
-                EncodeMode::Effect,
-                guards,
-                path_cond,
-            )
-        });
+        let amt_smt = self.encode_expr(
+            amount,
+            model,
+            state,
+            None,
+            EncodeMode::Effect,
+            guards,
+            path_cond,
+        );
         if let (Some((sv, inst_opt)), Some((amt, _))) =
             (self.resolve_balance_target(to, model, state), amt_smt)
         {
@@ -1604,24 +1636,22 @@ impl SmtBuilder {
 
     fn exec_burn(
         &mut self,
-        amount: &str,
-        from: &str,
+        amount: &ExprAst,
+        from: &ExprAst,
         model: &ContractModel,
         state: &mut SymState,
         guards: &mut Vec<String>,
         path_cond: Option<&str>,
     ) {
-        let amt_smt = parse_expr(amount).and_then(|ast| {
-            self.encode_expr(
-                &ast,
-                model,
-                state,
-                None,
-                EncodeMode::Effect,
-                guards,
-                path_cond,
-            )
-        });
+        let amt_smt = self.encode_expr(
+            amount,
+            model,
+            state,
+            None,
+            EncodeMode::Effect,
+            guards,
+            path_cond,
+        );
         if let (Some((sv, inst_opt)), Some((amt, _))) =
             (self.resolve_balance_target(from, model, state), amt_smt)
         {
@@ -1646,25 +1676,23 @@ impl SmtBuilder {
     #[allow(clippy::too_many_arguments)]
     fn exec_transfer(
         &mut self,
-        amount: &str,
-        from: &str,
-        to: &str,
+        amount: &ExprAst,
+        from: &ExprAst,
+        to: &ExprAst,
         model: &ContractModel,
         state: &mut SymState,
         guards: &mut Vec<String>,
         path_cond: Option<&str>,
     ) {
-        let amt_smt = parse_expr(amount).and_then(|ast| {
-            self.encode_expr(
-                &ast,
-                model,
-                state,
-                None,
-                EncodeMode::Effect,
-                guards,
-                path_cond,
-            )
-        });
+        let amt_smt = self.encode_expr(
+            amount,
+            model,
+            state,
+            None,
+            EncodeMode::Effect,
+            guards,
+            path_cond,
+        );
         let Some((amt, _)) = amt_smt else {
             self.havoc_resource_balances(from, model, state);
             self.havoc_resource_balances(to, model, state);
@@ -1739,8 +1767,15 @@ impl SmtBuilder {
         }
     }
 
-    fn havoc_resource_balances(&mut self, var: &str, model: &ContractModel, state: &mut SymState) {
-        let base = var.split('.').next().unwrap_or(var).trim();
+    fn havoc_resource_balances(
+        &mut self,
+        var: &ExprAst,
+        model: &ContractModel,
+        state: &mut SymState,
+    ) {
+        let Some(base) = ast_root_ident(var) else {
+            return;
+        };
         if let Some((rec_ty, _)) = state.param_records.get(base).cloned() {
             for sv in &model.state_vars {
                 if sv.record_name == rec_ty
@@ -1780,8 +1815,10 @@ impl SmtBuilder {
         }
     }
 
-    fn exec_destroy(&mut self, target: &str, model: &ContractModel, state: &mut SymState) {
-        let base = target.split('.').next().unwrap_or(target).trim();
+    fn exec_destroy(&mut self, target: &ExprAst, model: &ContractModel, state: &mut SymState) {
+        let Some(base) = ast_root_ident(target) else {
+            return;
+        };
         let Some((rec_ty, inst_opt)) = state.param_records.get(base).cloned() else {
             return;
         };
@@ -1816,9 +1853,9 @@ impl SmtBuilder {
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn exec_if(
         &mut self,
-        cond: &str,
-        then_effects: &[ZirInstr],
-        else_effects: &[ZirInstr],
+        cond_ast: &ExprAst,
+        then_effects: &[VerifyInstr],
+        else_effects: &[VerifyInstr],
         model: &ContractModel,
         state: &mut SymState,
         guards: &mut Vec<String>,
@@ -1829,13 +1866,8 @@ impl SmtBuilder {
         early_returns: &mut Vec<(String, SymState, Option<(String, ValueKind)>)>,
     ) {
         let path_cond = active_pc.as_deref();
-        let Some(cond_ast) = parse_expr(cond) else {
-            self.havoc_branch_targets(then_effects, model, state);
-            self.havoc_branch_targets(else_effects, model, state);
-            return;
-        };
         let Some((cond_smt, _)) = self.encode_expr(
-            &cond_ast,
+            cond_ast,
             model,
             state,
             None,
@@ -1935,28 +1967,30 @@ impl SmtBuilder {
 
     fn havoc_branch_targets(
         &mut self,
-        instrs: &[ZirInstr],
+        instrs: &[VerifyInstr],
         model: &ContractModel,
         state: &mut SymState,
     ) {
         for instr in instrs {
             match instr {
-                ZirInstr::Assign { target, .. } => {
-                    let base_target = target.split('[').next().unwrap_or(target);
-                    if let Some((_, field)) = base_target.split_once('.') {
-                        for sv in &model.state_vars {
-                            if sv.field_name == field {
-                                let f = self.fresh_unconstrained(
-                                    &format!("__havoc_{}", sv.sym),
-                                    &sv.kind,
-                                    sv.is_multi_instance,
-                                );
-                                state.state_exprs.insert(sv.sym.clone(), f);
+                VerifyInstr::Assign { target, .. } => {
+                    let (root, _) = split_index_chain(target);
+                    if let Some(dotted) = as_dotted_name(root) {
+                        if let Some((_, field)) = dotted.split_once('.') {
+                            for sv in &model.state_vars {
+                                if sv.field_name == field {
+                                    let f = self.fresh_unconstrained(
+                                        &format!("__havoc_{}", sv.sym),
+                                        &sv.kind,
+                                        sv.is_multi_instance,
+                                    );
+                                    state.state_exprs.insert(sv.sym.clone(), f);
+                                }
                             }
                         }
                     }
                 }
-                ZirInstr::If {
+                VerifyInstr::If {
                     then_effects,
                     else_effects,
                     ..
@@ -1973,7 +2007,7 @@ impl SmtBuilder {
     fn exec_call(
         &mut self,
         target: &str,
-        args: &[String],
+        args: &[ExprAst],
         model: &ContractModel,
         state: &mut SymState,
         guards: &mut Vec<String>,
@@ -2040,18 +2074,16 @@ impl SmtBuilder {
                 "__call",
             );
             for req in &act.requires {
-                if let Some(ast) = parse_expr(req) {
-                    if let Some((req_smt, _)) = self.encode_expr(
-                        &ast,
-                        model,
-                        &a_state,
-                        None,
-                        EncodeMode::Precondition,
-                        guards,
-                        path_cond,
-                    ) {
-                        self.emit_guarded(guards, path_cond, req_smt);
-                    }
+                if let Some((req_smt, _)) = self.encode_expr(
+                    req,
+                    model,
+                    &a_state,
+                    None,
+                    EncodeMode::Precondition,
+                    guards,
+                    path_cond,
+                ) {
+                    self.emit_guarded(guards, path_cond, req_smt);
                 }
             }
             let mut a_ret = None;
@@ -2089,8 +2121,8 @@ impl SmtBuilder {
     #[allow(clippy::too_many_arguments)]
     fn bind_call_args(
         &mut self,
-        callee_params: &[ZirParam],
-        args: &[String],
+        callee_params: &[VerifyParam],
+        args: &[ExprAst],
         model: &ContractModel,
         caller_state: &SymState,
         callee_state: &mut SymState,
@@ -2103,45 +2135,52 @@ impl SmtBuilder {
             return;
         }
         for (i, p) in callee_params.iter().enumerate() {
-            if let Some(arg_str) = args.get(i) {
-                let trimmed = arg_str.trim();
-                if model.records.contains_key(&p.ty) {
-                    if let Some((rec_ty, inst_opt)) = caller_state.param_records.get(trimmed) {
+            if let Some(arg_ast) = args.get(i) {
+                let rec_name_opt = match &p.ty {
+                    MirType::Record(r) if model.records.contains_key(r) => Some(r),
+                    _ => None,
+                };
+                if let Some(rec_name) = rec_name_opt {
+                    let arg_ident = match arg_ast {
+                        ExprAst::Ident(n) => Some(n.as_str()),
+                        _ => None,
+                    };
+                    if let Some((rec_ty, inst_opt)) =
+                        arg_ident.and_then(|n| caller_state.param_records.get(n))
+                    {
                         callee_state
                             .param_records
                             .insert(p.name.clone(), (rec_ty.clone(), inst_opt.clone()));
-                    } else if model.multi_instance_records.contains(&p.ty) {
+                    } else if model.multi_instance_records.contains(rec_name) {
                         let inst = self.fresh_name(&format!("{prefix}_inst_{}", p.name));
                         self.out.push_str(&format!("(declare-const {inst} Int)\n"));
                         self.scope
                             .inst_ids
-                            .entry(p.ty.clone())
+                            .entry(rec_name.clone())
                             .or_default()
                             .insert(inst.clone());
                         callee_state
                             .param_records
-                            .insert(p.name.clone(), (p.ty.clone(), Some(inst)));
+                            .insert(p.name.clone(), (rec_name.clone(), Some(inst)));
                     } else {
                         callee_state
                             .param_records
-                            .insert(p.name.clone(), (p.ty.clone(), None));
+                            .insert(p.name.clone(), (rec_name.clone(), None));
                     }
-                } else if let Some(ast) = parse_expr(trimmed) {
-                    if let Some(val_kind) = self.encode_expr(
-                        &ast,
-                        model,
-                        caller_state,
-                        None,
-                        EncodeMode::Effect,
-                        guards,
-                        path_cond,
-                    ) {
-                        callee_state.scalar_params.insert(p.name.clone(), val_kind);
-                    } else if let Some(k) = parse_type_str_to_kind(&p.ty, &model.enum_sizes) {
-                        let sym =
-                            self.fresh_unconstrained(&format!("{prefix}_{}", p.name), &k, false);
-                        callee_state.scalar_params.insert(p.name.clone(), (sym, k));
-                    }
+                } else if let Some(val_kind) = self.encode_expr(
+                    arg_ast,
+                    model,
+                    caller_state,
+                    None,
+                    EncodeMode::Effect,
+                    guards,
+                    path_cond,
+                ) {
+                    callee_state.scalar_params.insert(p.name.clone(), val_kind);
+                } else if let Some(k) = mir_type_to_kind(&p.ty, None, &model.enum_sizes) {
+                    let sym =
+                        self.fresh_unconstrained(&format!("{prefix}_{}", p.name), &k, false);
+                    callee_state.scalar_params.insert(p.name.clone(), (sym, k));
                 }
             } else {
                 self.bind_params(std::slice::from_ref(p), model, callee_state, prefix);
@@ -2149,9 +2188,11 @@ impl SmtBuilder {
         }
     }
 
-    fn havoc_call_args(&mut self, args: &[String], model: &ContractModel, state: &mut SymState) {
+    fn havoc_call_args(&mut self, args: &[ExprAst], model: &ContractModel, state: &mut SymState) {
         for arg in args {
-            let base = arg.trim().split('.').next().unwrap_or(arg.trim());
+            let Some(base) = ast_root_ident(arg) else {
+                continue;
+            };
             if let Some((rec_ty, inst_opt)) = state.param_records.get(base).cloned() {
                 for sv in &model.state_vars {
                     if sv.record_name == rec_ty {
@@ -2210,10 +2251,23 @@ fn merge_states(cond_smt: &str, then_st: &SymState, else_st: &SymState, out: &mu
             }
         }
     }
-    let local_keys: Vec<String> = out.locals.keys().cloned().collect();
+    let local_keys: BTreeSet<String> = out
+        .locals
+        .keys()
+        .chain(
+            then_st
+                .locals
+                .keys()
+                .filter(|k| else_st.locals.contains_key(*k)),
+        )
+        .cloned()
+        .collect();
     for lk in local_keys {
-        if let (Some((tv, tk)), Some((ev, _))) = (then_st.locals.get(&lk), else_st.locals.get(&lk))
+        if let (Some((tv, tk)), Some((ev, ek))) = (then_st.locals.get(&lk), else_st.locals.get(&lk))
         {
+            if tk.smt_sort() != ek.smt_sort() {
+                continue;
+            }
             if tv != ev {
                 out.locals
                     .insert(lk, (format!("(ite {cond_smt} {tv} {ev})"), tk.clone()));
@@ -2236,11 +2290,11 @@ fn is_boolean_expr(ast: &ExprAst) -> bool {
                 op: BinOp::Or
                     | BinOp::And
                     | BinOp::Eq
-                    | BinOp::Ne
+                    | BinOp::NotEq
                     | BinOp::Lt
-                    | BinOp::Le
+                    | BinOp::LtEq
                     | BinOp::Gt
-                    | BinOp::Ge,
+                    | BinOp::GtEq,
                 ..
             }
     )
@@ -2258,38 +2312,35 @@ fn build_nested_store(arr: &str, indices: &[String], val: &str) -> String {
 
 pub fn emit_initial_constraints(
     builder: &mut SmtBuilder,
-    module: &ZirModule,
     model: &ContractModel,
     target_state: &SymState,
     include_mutated: bool,
 ) {
-    let mutated = model.collect_mutated_symbols(module);
+    let mutated = model.collect_mutated_symbols();
     let mut init_mutated: BTreeSet<String> = BTreeSet::new();
 
-    if let Some(init) = &module.init {
+    if let Some(init) = &model.init {
         let mut init_state = SymState::from_model_vars(model, Some("__pre_init"));
         builder.emit_state_decls(model, &init_state);
 
         for sv in &model.state_vars {
-            if let Some(def_expr) = &sv.default_expr {
-                if let Some(ast) = parse_expr(def_expr) {
-                    let mut g = Vec::new();
-                    if let Some((def_smt, _)) = builder.encode_expr(
-                        &ast,
-                        model,
-                        &init_state,
-                        None,
-                        EncodeMode::Effect,
-                        &mut g,
-                        None,
-                    ) {
-                        if sv.is_multi_instance {
-                            let pre_sym = init_state.state_exprs[&sv.sym].clone();
-                            builder.out.push_str(&format!(
-                                "(assert (= {pre_sym} ((as const (Array Int {})) {def_smt})))\n",
-                                sv.kind.smt_sort()
-                            ));
-                        }
+            if let Some(def_ast) = &sv.default_expr {
+                let mut g = Vec::new();
+                if let Some((def_smt, _)) = builder.encode_expr(
+                    def_ast,
+                    model,
+                    &init_state,
+                    None,
+                    EncodeMode::Effect,
+                    &mut g,
+                    None,
+                ) {
+                    if sv.is_multi_instance {
+                        let pre_sym = init_state.state_exprs[&sv.sym].clone();
+                        builder.out.push_str(&format!(
+                            "(assert (= {pre_sym} ((as const (Array Int {})) {def_smt})))\n",
+                            sv.kind.smt_sort()
+                        ));
                     }
                 }
             } else if sv.kind.is_collection() && !sv.is_multi_instance {
@@ -2301,12 +2352,12 @@ pub fn emit_initial_constraints(
             }
         }
 
-        let param_types: BTreeMap<&str, &str> = init
+        let param_types: BTreeMap<&str, &MirType> = init
             .params
             .iter()
-            .map(|p| (p.name.as_str(), p.ty.as_str()))
+            .map(|p| (p.name.as_str(), &p.ty))
             .collect();
-        collect_init_mutated(&init.effects, &param_types, model, module, &mut init_mutated);
+        collect_init_mutated(&init.effects, &param_types, model, &mut init_mutated);
 
         builder.bind_params(&init.params, model, &mut init_state, "__init");
         let init_scope = builder.scope.clone();
@@ -2318,26 +2369,23 @@ pub fn emit_initial_constraints(
             } else {
                 &mutated
             };
-            if model.expr_references_any(req, &param_types, forbidden) {
+            if model.ast_references_any(req, &param_types, forbidden) {
                 continue;
             }
-            if !include_mutated && model.expr_references_any(req, &param_types, &init_mutated) {
+            if !include_mutated && model.ast_references_any(req, &param_types, &init_mutated) {
                 continue;
             }
-            if let Some(ast) = parse_expr(req) {
-                let mut g = Vec::new();
-                if let Some((req_smt, _)) = builder.encode_expr(
-                    &ast,
-                    model,
-                    &init_state,
-                    None,
-                    EncodeMode::Precondition,
-                    &mut g,
-                    None,
-                ) {
-                    builder.out.push_str(&format!("; init requires: {req}\n"));
-                    builder.out.push_str(&format!("(assert {req_smt})\n"));
-                }
+            let mut g = Vec::new();
+            if let Some((req_smt, _)) = builder.encode_expr(
+                req,
+                model,
+                &init_state,
+                None,
+                EncodeMode::Precondition,
+                &mut g,
+                None,
+            ) {
+                builder.out.push_str(&format!("(assert {req_smt})\n"));
             }
         }
 
@@ -2395,31 +2443,29 @@ fn emit_default_for_var(
     sv: &StateVar,
 ) {
     let target_sym = &target_state.state_exprs[&sv.sym];
-    if let Some(def_expr) = &sv.default_expr {
-        if let Some(ast) = parse_expr(def_expr) {
-            let mut g = Vec::new();
-            if let Some((def_smt, _)) = builder.encode_expr(
-                &ast,
-                model,
-                target_state,
-                None,
-                EncodeMode::Effect,
-                &mut g,
-                None,
-            ) {
+    if let Some(def_ast) = &sv.default_expr {
+        let mut g = Vec::new();
+        if let Some((def_smt, _)) = builder.encode_expr(
+            def_ast,
+            model,
+            target_state,
+            None,
+            EncodeMode::Effect,
+            &mut g,
+            None,
+        ) {
+            builder
+                .out
+                .push_str(&format!("; default value for {}\n", sv.sym));
+            if sv.is_multi_instance {
+                builder.out.push_str(&format!(
+                    "(assert (= {target_sym} ((as const (Array Int {})) {def_smt})))\n",
+                    sv.kind.smt_sort()
+                ));
+            } else {
                 builder
                     .out
-                    .push_str(&format!("; default value for {}\n", sv.sym));
-                if sv.is_multi_instance {
-                    builder.out.push_str(&format!(
-                        "(assert (= {target_sym} ((as const (Array Int {})) {def_smt})))\n",
-                        sv.kind.smt_sort()
-                    ));
-                } else {
-                    builder
-                        .out
-                        .push_str(&format!("(assert (= {target_sym} {def_smt}))\n"));
-                }
+                    .push_str(&format!("(assert (= {target_sym} {def_smt}))\n"));
             }
         }
     } else if sv.kind.is_collection() && !sv.is_multi_instance {
@@ -2431,28 +2477,27 @@ fn emit_default_for_var(
 }
 
 fn collect_init_mutated(
-    instrs: &[ZirInstr],
-    param_types: &BTreeMap<&str, &str>,
+    instrs: &[VerifyInstr],
+    param_types: &BTreeMap<&str, &MirType>,
     model: &ContractModel,
-    module: &ZirModule,
     out: &mut BTreeSet<String>,
 ) {
     for instr in instrs {
         match instr {
-            ZirInstr::Assign { target, .. } => {
-                model.mark_mutated_field(target, param_types, out);
+            VerifyInstr::Assign { target, .. } => {
+                model.mark_mutated_field_ast(target, param_types, out);
             }
-            ZirInstr::Mint { to, .. } => {
-                model.mark_resource_balance_mutated(to, param_types, module, out);
+            VerifyInstr::Mint { to, .. } => {
+                model.mark_resource_balance_mutated(to, param_types, out);
             }
-            ZirInstr::Burn { from, .. } => {
-                model.mark_resource_balance_mutated(from, param_types, module, out);
+            VerifyInstr::Burn { from, .. } => {
+                model.mark_resource_balance_mutated(from, param_types, out);
             }
-            ZirInstr::Transfer { from, to, .. } => {
-                model.mark_resource_balance_mutated(from, param_types, module, out);
-                model.mark_resource_balance_mutated(to, param_types, module, out);
+            VerifyInstr::Transfer { from, to, .. } => {
+                model.mark_resource_balance_mutated(from, param_types, out);
+                model.mark_resource_balance_mutated(to, param_types, out);
             }
-            ZirInstr::Create { type_name } => {
+            VerifyInstr::Create { type_name } => {
                 if let Some(fields) = model.records.get(type_name) {
                     for f in fields {
                         let sym = format!("{}_{}", type_name.to_lowercase(), f.name);
@@ -2462,26 +2507,27 @@ fn collect_init_mutated(
                     }
                 }
             }
-            ZirInstr::Destroy { target } => {
-                let base = target.split('.').next().unwrap_or(target);
-                if let Some(&ty) = param_types.get(base) {
-                    if let Some(fields) = model.records.get(ty) {
-                        for f in fields {
-                            let sym = format!("{}_{}", ty.to_lowercase(), f.name);
-                            if model.state_var_map.contains_key(&sym) {
-                                out.insert(sym);
+            VerifyInstr::Destroy { target } => {
+                if let Some(base) = ast_root_ident(target) {
+                    if let Some(MirType::Record(ty)) = param_types.get(base) {
+                        if let Some(fields) = model.records.get(ty) {
+                            for f in fields {
+                                let sym = format!("{}_{}", ty.to_lowercase(), f.name);
+                                if model.state_var_map.contains_key(&sym) {
+                                    out.insert(sym);
+                                }
                             }
                         }
                     }
                 }
             }
-            ZirInstr::If {
+            VerifyInstr::If {
                 then_effects,
                 else_effects,
                 ..
             } => {
-                collect_init_mutated(then_effects, param_types, model, module, out);
-                collect_init_mutated(else_effects, param_types, model, module, out);
+                collect_init_mutated(then_effects, param_types, model, out);
+                collect_init_mutated(else_effects, param_types, model, out);
             }
             _ => {}
         }
@@ -2489,11 +2535,11 @@ fn collect_init_mutated(
 }
 
 pub struct ActionStepCtx<'a> {
-    pub action: &'a ZirAction,
+    pub action: &'a VerifyAction,
     pub action_idx: usize,
     pub model: &'a ContractModel,
-    pub encodable_invs: &'a [(String, String)],
-    pub target_invs: &'a [(String, String)],
+    pub encodable_invs: &'a [(String, ExprAst)],
+    pub target_invs: &'a [(String, ExprAst)],
     pub check_ensures: bool,
     pub with_model: bool,
     pub assert_ih: bool,
@@ -2501,7 +2547,7 @@ pub struct ActionStepCtx<'a> {
 
 pub fn execute_action_transition(
     builder: &mut SmtBuilder,
-    action: &ZirAction,
+    action: &VerifyAction,
     action_idx: usize,
     model: &ContractModel,
     pre_state: &SymState,
@@ -2509,7 +2555,7 @@ pub fn execute_action_transition(
     if action
         .effects
         .iter()
-        .any(|i| matches!(i, ZirInstr::Fail { .. }))
+        .any(|i| matches!(i, VerifyInstr::Fail { .. }))
     {
         return None;
     }
@@ -2529,18 +2575,16 @@ pub fn execute_action_transition(
 
     let mut conds = Vec::new();
     for req in &action.requires {
-        if let Some(ast) = parse_expr(req) {
-            if let Some((req_smt, _)) = builder.encode_expr(
-                &ast,
-                model,
-                &act_state,
-                None,
-                EncodeMode::Precondition,
-                &mut conds,
-                None,
-            ) {
-                conds.push(req_smt);
-            }
+        if let Some((req_smt, _)) = builder.encode_expr(
+            req,
+            model,
+            &act_state,
+            None,
+            EncodeMode::Precondition,
+            &mut conds,
+            None,
+        ) {
+            conds.push(req_smt);
         }
     }
 
@@ -2613,7 +2657,7 @@ pub fn emit_action_step_query(
         .action
         .effects
         .iter()
-        .any(|i| matches!(i, ZirInstr::Fail { .. }))
+        .any(|i| matches!(i, VerifyInstr::Fail { .. }))
     {
         return (0, Vec::new());
     }
@@ -2657,25 +2701,23 @@ pub fn emit_action_step_query(
     let mut encoded_ensures = Vec::new();
     let mut skipped_ensures = Vec::new();
     if ctx.check_ensures {
-        for (ens_idx, ens_expr) in ensures.iter().enumerate() {
-            let encoded = parse_expr(ens_expr).and_then(|ast| {
-                let mut g = Vec::new();
-                builder
-                    .encode_expr(
-                        &ast,
-                        ctx.model,
-                        &post_state,
-                        Some(&entry_state),
-                        EncodeMode::Invariant,
-                        &mut g,
-                        None,
-                    )
-                    .map(|(s, _)| s)
-            });
+        for (ens_idx, ens_ast) in ensures.iter().enumerate() {
+            let mut g = Vec::new();
+            let encoded = builder
+                .encode_expr(
+                    ens_ast,
+                    ctx.model,
+                    &post_state,
+                    Some(&entry_state),
+                    EncodeMode::Invariant,
+                    &mut g,
+                    None,
+                )
+                .map(|(s, _)| s);
             if let Some(ens_smt) = encoded {
                 encoded_ensures.push((ens_idx, ens_smt));
             } else {
-                skipped_ensures.push((ctx.action.name.clone(), ens_expr.clone()));
+                skipped_ensures.push((ctx.action.name.clone(), ens_ast.to_string()));
             }
         }
     }
@@ -2751,7 +2793,6 @@ pub fn emit_action_step_query(
 
 pub fn emit_any_action_transition(
     builder: &mut SmtBuilder,
-    module: &ZirModule,
     model: &ContractModel,
     pre_state: &SymState,
     post_state: &SymState,
@@ -2762,7 +2803,7 @@ pub fn emit_any_action_transition(
         .push_str(&format!("(declare-const {choice_sym} Int)\n"));
 
     let mut branches: Vec<(usize, String, SymState, Vec<String>)> = Vec::new();
-    for (idx, act) in module.actions.iter().enumerate() {
+    for (idx, act) in model.actions.iter().enumerate() {
         let mut local_builder = SmtBuilder {
             out: String::new(),
             fresh_counter: builder.fresh_counter,

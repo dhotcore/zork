@@ -33,6 +33,7 @@ fn emits_solana_sbf_llvm_ir_and_idl_from_mir() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let ll = emit_llvm_ir_from_mir(&mir);
@@ -79,6 +80,7 @@ fn emits_map_type_in_solana_idl() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let idl = emit_idl_json_from_mir(&mir);
     assert!(idl.contains("\"type\":\"map<pubkey,u128>\""));
@@ -162,6 +164,7 @@ fn emits_sbf_rust_crate_with_init_defaults_dict_and_per_id_keys() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -229,6 +232,7 @@ fn enforces_owner_and_field_auth_checks_after_binding_params() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -300,6 +304,7 @@ fn resource_mint_burn_transfer_share_record_amount_key() {
                                 rhs: Box::new(MirValue::Local("amt".into())),
                             },
                             reason: None,
+                            error: None,
                         },
                         MirStmt::Burn {
                             amount: MirValue::Local("amt".into()),
@@ -315,6 +320,7 @@ fn resource_mint_burn_transfer_share_record_amount_key() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -398,6 +404,7 @@ fn preserves_u128_values_and_lowers_llvm_ir_bodies() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -466,6 +473,7 @@ fn llvm_ir_combines_record_id_and_dict_index_keys() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let ll = emit_llvm_ir_from_mir(&mir);
@@ -569,6 +577,7 @@ fn llvm_ir_lowers_view_return_data_and_multiblock_cfg() {
                 ],
             },
         ],
+        metadata: Default::default(),
     };
 
     let ll = emit_llvm_ir_from_mir(&mir);
@@ -755,6 +764,7 @@ fn build_full_parity_mir() -> MirModule {
                         MirStmt::Require {
                             cond: MirValue::Local("s_neg".into()),
                             reason: None,
+                            error: None,
                         },
                         MirStmt::CheckedBinOp {
                             dst: "prod".into(),
@@ -887,6 +897,7 @@ fn build_full_parity_mir() -> MirModule {
                 }],
             },
         ],
+        metadata: Default::default(),
     }
 }
 
@@ -1479,6 +1490,7 @@ fn rust_and_llvm_enforce_min_accounts_parity() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let ll = emit_llvm_ir_from_mir(&mir);
@@ -1585,6 +1597,7 @@ fn cpi_pda_pubkey_and_spl_helpers_emit_cleanly_in_rust_llvm_and_idl() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     // 1. Rust SBF crate checks
@@ -1681,6 +1694,7 @@ fn emits_multi_pda_and_dynamic_seed_validation_in_rs_and_ll() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -1779,6 +1793,7 @@ fn wave1_parity_pubkey_tag_self_transfer_cpi_bounds_and_create() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let ll = zork_backend_solana::emit_llvm_ir_from_mir(&mir);
@@ -1843,13 +1858,13 @@ fn crit3_solana_rejects_overflowing_u128_literal() {
                 ))),
             }],
         }],
+        metadata: Default::default(),
     };
     let _ = zork_backend_solana::emit_sbf_rust_crate(&mir);
 }
 
 #[test]
-fn med3_idl_from_mir_and_zir_share_aligned_schema() {
-    use zork_ir::{ZirAction, ZirModule, ZirParam};
+fn med3_idl_from_mir_emits_expected_schema() {
     let mir = MirModule {
         name: "Idl\"Check".into(),
         version: 2,
@@ -1877,6 +1892,7 @@ fn med3_idl_from_mir_and_zir_share_aligned_schema() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let mir_idl = emit_idl_json_from_mir(&mir);
     assert!(mir_idl.contains(r#""name":"Idl\"Check""#), "MIR IDL must escape JSON names:\n{mir_idl}");
@@ -1896,35 +1912,6 @@ fn med3_idl_from_mir_and_zir_share_aligned_schema() {
     assert!(mir_idl.contains(r#""code":17,"name":"ZeroAddress""#));
     assert!(mir_idl.contains(r#""code":18,"name":"NotInitialized""#));
     assert!(mir_idl.contains(r#""code":19,"name":"InvalidPda""#));
-
-    let zir = ZirModule {
-        name: "LegacyIdl".into(),
-        version: 1,
-        entities: vec![],
-        resources: vec![],
-        events: vec![],
-        invariants: vec![],
-        init: None,
-        actions: vec![ZirAction {
-            name: "poke".into(),
-            auth: "caller".into(),
-            params: vec![
-                ZirParam { name: "state".into(), ty: "record State".into(), is_mut: true, is_resource: false },
-                ZirParam { name: "amt".into(), ty: "uint64".into(), is_mut: false, is_resource: false },
-            ],
-            requires: vec![],
-            effects: vec![],
-            emits: vec![],
-        }],
-    };
-    let zir_idl = zork_backend_solana::emit_idl_json(&zir);
-    assert!(zir_idl.contains(r#""target":"sbf-solana-solana""#));
-    assert!(zir_idl.contains(r#""metadata":{"name":"LegacyIdl","version":"1","spec":"zork-0.4","discriminant":"u8"}"#));
-    assert!(zir_idl.contains(r#""discriminant":0,"automated":false,"cpi":false"#));
-    assert!(zir_idl.contains(r#""accounts":[{"name":"state","type":"record State","isMut":true,"writable":true,"isSigner":false,"signer":false}]"#)
-        || zir_idl.contains(r#""accounts":[{"name":"state","type":"record State","isMut":true,"writable":true,"isSigner":true,"signer":true}]"#));
-    assert!(zir_idl.contains(r#""args":[{"name":"amt","type":"uint64"}]"#));
-    assert!(zir_idl.contains(r#""errors":["#));
 }
 
 #[test]
@@ -1953,6 +1940,7 @@ fn med7_solana_entrypoints_enforce_max_accounts_16() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
     assert!(rs.contains("const MAX_ACCOUNTS: usize = 16;"), "MAX_ACCOUNTS must be 16");
@@ -2001,6 +1989,7 @@ fn med8_solana_spl_helpers_check_writable_and_owner_before_cpi() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
     assert!(rs.contains("if mint.is_writable == 0 {\n        return 7;\n    }"));
@@ -2063,10 +2052,12 @@ fn crit2_solana_owner_uses_full_32_byte_pubkey_storage_and_eq() {
                         rhs: Box::new(MirValue::Owner),
                     },
                     reason: Some("not owner".into()),
+                    error: None,
                 }],
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
     assert!(rs.contains("caller_pk: *const u8"));
@@ -2126,6 +2117,7 @@ fn crit4_solana_typed_pda_seed_bytes_and_idl_role() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
     assert!(rs.contains("PDA entity 'TypedVault' at account[1]"));
@@ -2193,6 +2185,7 @@ fn crit4_literal_int_seed_widths_and_crit2_address_wire_abi() {
             }],
         }),
         functions: vec![],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -2290,6 +2283,7 @@ fn assign_zero_to_address_local_zeroes_pk_and_map_key_type_inferred() {
                 })),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -2370,6 +2364,7 @@ fn typed_integer_suffixes_end_to_end_solana_seeds_and_expressions() {
                 terminator: MirTerminator::Return(Some(MirValue::Int("7u8".into()))),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -2429,6 +2424,7 @@ fn solana_u256_i256_pda_seeds_beyond_u128_max_serialize_32_bytes_le() {
             }],
         }),
         functions: vec![],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -2592,6 +2588,7 @@ fn module_type_info_infers_map_string_and_map_bytes_for_borsh_kv() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -2766,6 +2763,7 @@ fn module_type_info_infers_map_address_through_intermediate_and_chained_locals()
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -2845,6 +2843,7 @@ fn module_type_info_long_chain_and_end_to_end_zork_indirect_map_address() {
                 },
             ],
         }],
+        metadata: Default::default(),
     };
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
     assert!(rs.contains("kv_get_pubkey("), "10-step chain must infer Map<K, Address> and emit kv_get_pubkey");
@@ -2879,6 +2878,7 @@ fn rejects_payable_action_and_unshadowed_msg_value_on_solana() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
     let err = zork_backend_solana::validate_solana_mir(&payable_mir)
         .expect_err("payable action must be rejected on Solana");
@@ -2932,6 +2932,7 @@ fn rejects_payable_action_and_unshadowed_msg_value_on_solana() {
                 },
             ],
         }],
+        metadata: Default::default(),
     };
     let err2 = zork_backend_solana::validate_solana_mir(&branch_msg_value_mir)
         .expect_err("unshadowed msg_value on else branch must be rejected");
@@ -2962,6 +2963,7 @@ fn rejects_payable_action_and_unshadowed_msg_value_on_solana() {
                 terminator: MirTerminator::Return(Some(MirValue::Local("msg_value".into()))),
             }],
         }],
+        metadata: Default::default(),
     };
     assert!(zork_backend_solana::validate_solana_mir(&shadowed_param_mir).is_ok());
     assert!(zork_backend_solana::try_emit_llvm_ir_with_options(&shadowed_param_mir, true).is_ok());
@@ -2983,6 +2985,7 @@ fn pda_seed_rejects_out_of_range_u8_literal() {
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
         functions: vec![],
+        metadata: Default::default(),
     };
     let _ = emit_llvm_ir_from_mir(&mir);
 }
@@ -3001,6 +3004,7 @@ fn pda_seed_rejects_negative_unsigned_literal() {
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
         functions: vec![],
+        metadata: Default::default(),
     };
     let _ = emit_llvm_ir_from_mir(&mir);
 }
@@ -3019,6 +3023,7 @@ fn pda_seed_rejects_out_of_range_i8_literal() {
         singleton_records: std::collections::BTreeSet::new(),
         init: None,
         functions: vec![],
+        metadata: Default::default(),
     };
     let _ = emit_llvm_ir_from_mir(&mir);
 }
@@ -3152,6 +3157,7 @@ fn borsh_string_bytes_full_parity_rs_and_ll() {
                 }],
             },
         ],
+        metadata: Default::default(),
     };
 
     // Infer field types by checking emitted Rust & LLVM IR
@@ -3374,6 +3380,7 @@ fn validate_solana_mir_rejects_u256_literals_exceeding_u128_without_panic() {
                     terminator: MirTerminator::Return(Some(MirValue::Int(lit.into()))),
                 }],
             }],
+            metadata: Default::default(),
         };
         let err = zork_backend_solana::validate_solana_mir(&mir)
             .expect_err(&format!("expected Err for {lit}"));
@@ -3439,6 +3446,7 @@ fn batch2_emit_logs_args_and_idl_includes_events_custom_errors_and_signer() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -3513,6 +3521,7 @@ fn emit_utf8_logs_string_args_instead_of_hex_words_on_rs_and_ll() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
@@ -3610,6 +3619,7 @@ fn emit_utf8_logs_string_storage_field_without_other_bytes_ops_on_ll() {
                 terminator: MirTerminator::Return(None),
             }],
         }],
+        metadata: Default::default(),
     };
 
     let ll = emit_llvm_ir_from_mir(&mir);
@@ -3628,4 +3638,203 @@ fn emit_utf8_logs_string_storage_field_without_other_bytes_ops_on_ll() {
         !announce_fn.contains("call void @zork_log_u128("),
         "announce must NOT fall back to @zork_log_u128 for String storage field:\n{announce_fn}"
     );
+}
+
+#[test]
+fn solana_custom_error_codes_match_idl_in_rs_and_ll() {
+    let mir = MirModule {
+        name: "CustomErrors".into(),
+        version: 1,
+        events: vec![],
+        errors: vec![
+            zork_ir::mir::MirError {
+                name: "ZeroAmount".into(),
+                message: Some("amount must be positive".into()),
+                params: vec![],
+            },
+            zork_ir::mir::MirError {
+                name: "InsufficientBalance".into(),
+                message: Some("balance too low".into()),
+                params: vec![
+                    ("available".into(), MirType::Uint(64)),
+                    ("needed".into(), MirType::Uint(64)),
+                ],
+            },
+        ],
+        singleton_records: Default::default(),
+        record_seeds: Default::default(),
+        init: None,
+        functions: vec![MirFunction {
+            name: "withdraw".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Bool(true)),
+            params: vec![
+                ("available".into(), MirType::Uint(64), false),
+                ("needed".into(), MirType::Uint(64), false),
+            ],
+            ret_ty: MirType::Unit,
+            blocks: vec![
+                MirBlock {
+                    id: 0,
+                    stmts: vec![MirStmt::Require {
+                        cond: MirValue::Binary {
+                            op: MirBinOp::Gt,
+                            lhs: Box::new(MirValue::Local("needed".into())),
+                            rhs: Box::new(MirValue::Int("0".into())),
+                        },
+                        reason: Some("ZeroAmount".into()),
+                        error: Some(zork_ir::mir::MirErrorRef {
+                            name: "ZeroAmount".into(),
+                            args: vec![],
+                        }),
+                    }],
+                    terminator: MirTerminator::Branch {
+                        cond: MirValue::Binary {
+                            op: MirBinOp::Lt,
+                            lhs: Box::new(MirValue::Local("available".into())),
+                            rhs: Box::new(MirValue::Local("needed".into())),
+                        },
+                        then_bb: 1,
+                        else_bb: 2,
+                    },
+                },
+                MirBlock {
+                    id: 1,
+                    stmts: vec![],
+                    terminator: MirTerminator::RevertError(zork_ir::mir::MirErrorRef {
+                        name: "InsufficientBalance".into(),
+                        args: vec![
+                            MirValue::Local("available".into()),
+                            MirValue::Local("needed".into()),
+                        ],
+                    }),
+                },
+                MirBlock {
+                    id: 2,
+                    stmts: vec![],
+                    terminator: MirTerminator::Return(None),
+                },
+            ],
+        }],
+        metadata: Default::default(),
+    };
+
+    let idl = zork_backend_solana::emit_idl_json_from_mir(&mir);
+    assert!(idl.contains(r#""code":100,"name":"ZeroAmount""#), "idl={idl}");
+    assert!(
+        idl.contains(r#""code":101,"name":"InsufficientBalance""#),
+        "idl={idl}"
+    );
+
+    let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
+    assert!(
+        rs.contains(r#"sol_log_bytes(b"ZeroAmount"); return 100;"#),
+        "rs must return 100 and log ZeroAmount:\n{rs}"
+    );
+    assert!(
+        rs.contains(r#"sol_log_bytes(b"InsufficientBalance");"#) && rs.contains("return 101;"),
+        "rs must return 101 and log InsufficientBalance:\n{rs}"
+    );
+
+    let ll = emit_llvm_ir_from_mir(&mir);
+    assert!(
+        ll.contains("; error ZeroAmount") && ll.contains("ret i64 100"),
+        "ll must log ZeroAmount and return 100:\n{ll}"
+    );
+    assert!(
+        ll.contains("; error InsufficientBalance") && ll.contains("ret i64 101"),
+        "ll must log InsufficientBalance and return 101:\n{ll}"
+    );
+}
+
+#[test]
+fn solana_emits_bitwise_ops_in_rust_and_ll() {
+    let mir = MirModule {
+        name: "BitwiseSol".into(),
+        version: 1,
+        events: vec![],
+        errors: vec![],
+        singleton_records: Default::default(),
+        record_seeds: Default::default(),
+        init: None,
+        functions: vec![MirFunction {
+            name: "calc".into(),
+            is_action: true,
+            is_payable: false,
+            automated: false,
+            automated_interval: None,
+            automated_when: None,
+            auth_check: Some(MirValue::Bool(true)),
+            params: vec![
+                ("a".into(), MirType::Uint(64), false),
+                ("b".into(), MirType::Uint(64), false),
+            ],
+            ret_ty: MirType::Uint(64),
+            blocks: vec![MirBlock {
+                id: 0,
+                stmts: vec![
+                    MirStmt::Assign {
+                        target: MirValue::Local("t1".into()),
+                        value: MirValue::Binary {
+                            op: MirBinOp::BitAnd,
+                            lhs: Box::new(MirValue::Local("a".into())),
+                            rhs: Box::new(MirValue::Local("b".into())),
+                        },
+                    },
+                    MirStmt::Assign {
+                        target: MirValue::Local("t2".into()),
+                        value: MirValue::Binary {
+                            op: MirBinOp::BitOr,
+                            lhs: Box::new(MirValue::Local("t1".into())),
+                            rhs: Box::new(MirValue::Local("b".into())),
+                        },
+                    },
+                    MirStmt::Assign {
+                        target: MirValue::Local("t3".into()),
+                        value: MirValue::Binary {
+                            op: MirBinOp::BitXor,
+                            lhs: Box::new(MirValue::Local("t2".into())),
+                            rhs: Box::new(MirValue::BitNot(Box::new(MirValue::Local("a".into())))),
+                        },
+                    },
+                    MirStmt::Assign {
+                        target: MirValue::Local("t4".into()),
+                        value: MirValue::Binary {
+                            op: MirBinOp::Shl,
+                            lhs: Box::new(MirValue::Local("t3".into())),
+                            rhs: Box::new(MirValue::Int("3".into())),
+                        },
+                    },
+                    MirStmt::Assign {
+                        target: MirValue::Local("t5".into()),
+                        value: MirValue::Binary {
+                            op: MirBinOp::Shr,
+                            lhs: Box::new(MirValue::Local("t4".into())),
+                            rhs: Box::new(MirValue::Int("1".into())),
+                        },
+                    },
+                ],
+                terminator: MirTerminator::Return(Some(MirValue::Local("t5".into()))),
+            }],
+        }],
+        metadata: Default::default(),
+    };
+    let rs = zork_backend_solana::emit_sbf_rust_crate(&mir);
+    assert!(rs.contains(" & "), "missing bitwise & in .rs:\n{rs}");
+    assert!(rs.contains(" | "), "missing bitwise | in .rs:\n{rs}");
+    assert!(rs.contains(" ^ "), "missing bitwise ^ in .rs:\n{rs}");
+    assert!(rs.contains("(!("), "missing bitwise ~ in .rs:\n{rs}");
+    assert!(rs.contains("_r >= 128"), "missing shift bounds guard in .rs:\n{rs}");
+
+    let ll = zork_backend_solana::emit_llvm_ir_from_mir(&mir);
+    assert!(ll.contains(" = and i128 "), "missing bitwise and in .ll:\n{ll}");
+    assert!(ll.contains(" = or i128 "), "missing bitwise or in .ll:\n{ll}");
+    assert!(ll.contains(" = xor i128 "), "missing bitwise xor/not in .ll:\n{ll}");
+    assert!(ll.contains("shl i128 "), "missing shl in .ll:\n{ll}");
+    assert!(ll.contains("lshr i128 "), "missing lshr in .ll:\n{ll}");
+    assert!(ll.contains("icmp uge i128 "), "missing shift bounds guard in .ll:\n{ll}");
 }

@@ -1,5 +1,5 @@
 contract StdEscrow
-  version 1
+  version 2
 
   resource Deposit
     owner: Address
@@ -10,6 +10,10 @@ contract StdEscrow
     seller: Address
     amount: Amount<u128, decimals: 6>
     released: Bool = false
+    refunded: Bool = false
+
+  event EscrowReleased(buyer: indexed Address, seller: indexed Address, amount: Amount<u128, decimals: 6>)
+  event EscrowRefunded(buyer: indexed Address, amount: Amount<u128, decimals: 6>)
 
   invariant deal_amount_non_negative
     deal.amount >= 0
@@ -17,7 +21,19 @@ contract StdEscrow
   action release(deal: mut Deal, escrow_vault: mut Deposit, seller_vault: mut Deposit)
     by deal.buyer
     requires not deal.released
+    requires not deal.refunded
     requires escrow_vault.amount >= deal.amount
     does
       deal.released = true
       transfer deal.amount from escrow_vault to seller_vault
+    emits EscrowReleased(deal.buyer, deal.seller, deal.amount)
+
+  action refund(deal: mut Deal, escrow_vault: mut Deposit, buyer_vault: mut Deposit)
+    by deal.seller
+    requires not deal.released
+    requires not deal.refunded
+    requires escrow_vault.amount >= deal.amount
+    does
+      deal.refunded = true
+      transfer deal.amount from escrow_vault to buyer_vault
+    emits EscrowRefunded(deal.buyer, deal.amount)

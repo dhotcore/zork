@@ -2,7 +2,7 @@
   <img src="assets/zork-logo.svg" alt="Zork Logo" width="84" height="84" />
 </p>
 
-# Zork Language — Complete Specification & EBNF Grammar (v0.4.9)
+# Zork Language — Complete Specification & EBNF Grammar (v0.4.10)
 
 ## Design Philosophy
 **Zork** is a flat, declarative, safety-first smart contract language designed to replace **Solidity** (EVM) and **Anchor/Rust** (Solana), compiling from a single typed Control-Flow MIR (`MirModule`, with typed `MirExpr` `MirMetadata` — `ZirModule` retired in `v0.4.9`) directly to:
@@ -48,8 +48,8 @@
 - Out-of-range magnitudes and negative unsigned literals are rejected at compile time (`E0221`).
 - In Solana PDA `seed [...]`, each integer literal serializes as little-endian bytes of its exact width (`u8`=1B .. `u128`=16B, `u256`/`i256`=32B LE matching `MAX_SEED_LEN = 32`).
 
-## Standard Library (`std/`)
-- `std/erc20.zork`, `std/solana.zork`, `std/token.zork`, `std/access.zork`, `std/dao.zork`, `std/autopay.zork`, `std/math.zork`, `std/escrow.zork`, `std/vesting.zork`, `std/multisig.zork`
+## Standard Library (`std/`, Embedded in `zork-syntax`)
+- `access`, `autopay`, `dao`, `erc20`, `erc721`, `escrow`, `math`, `multisig`, `ownable`, `pausable`, `reentrancy`, `solana`, `timelock`, `token`, `vesting` (see [`std/README.md`](std/README.md)).
 
 ## Operator Precedence (Low → High)
 1. `or`

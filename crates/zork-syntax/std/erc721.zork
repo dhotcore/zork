@@ -1,0 +1,87 @@
+contract StdErc721
+  version 1
+
+  singleton entity NftConfig
+    owner: Address
+    zero_address: Address
+    total_supply: u256 = 0
+
+  singleton entity NftLedger
+    owners: Dict<u256, Address>
+    balances: Dict<Address, u256>
+    token_approvals: Dict<u256, Address>
+
+  event Transfer(from: indexed Address, to: indexed Address, tokenId: indexed u256)
+  event Approval(owner: indexed Address, approved: indexed Address, tokenId: indexed u256)
+
+  invariant supply_non_negative
+    cfg.total_supply >= 0
+
+  init(cfg: mut NftConfig, owner_addr: Address)
+    requires owner_addr != 0
+    does
+      cfg.owner = owner_addr
+
+  view name() -> String
+    return "Zork NFT"
+
+  view symbol() -> String
+    return "ZNFT"
+
+  view totalSupply(cfg: NftConfig) -> u256
+    return cfg.total_supply
+
+  view balanceOf(ledger: NftLedger, account: Address) -> u256
+    return ledger.balances[account]
+
+  view ownerOf(ledger: NftLedger, tokenId: u256) -> Address
+    return ledger.owners[tokenId]
+
+  view getApproved(ledger: NftLedger, tokenId: u256) -> Address
+    return ledger.token_approvals[tokenId]
+
+  action mint(cfg: mut NftConfig, ledger: mut NftLedger, recipient: Address, tokenId: u256) -> Bool
+    by cfg.owner
+    requires recipient != 0
+    requires ledger.owners[tokenId] == cfg.zero_address
+    does
+      cfg.total_supply = cfg.total_supply + 1
+      ledger.owners[tokenId] = recipient
+      ledger.balances[recipient] = ledger.balances[recipient] + 1
+      return true
+    ensures cfg.total_supply >= old(cfg.total_supply)
+    emits Transfer(cfg.zero_address, recipient, tokenId)
+
+  action approve(ledger: mut NftLedger, approved: Address, tokenId: u256) -> Bool
+    by caller
+    requires ledger.owners[tokenId] == caller
+    does
+      ledger.token_approvals[tokenId] = approved
+      return true
+    emits Approval(caller, approved, tokenId)
+
+  action transferFrom(cfg: NftConfig, ledger: mut NftLedger, sender: Address, recipient: Address, tokenId: u256) -> Bool
+    by caller
+    requires sender != 0
+    requires recipient != 0
+    requires ledger.owners[tokenId] == sender
+    requires caller == sender or ledger.token_approvals[tokenId] == caller
+    does
+      ledger.token_approvals[tokenId] = cfg.zero_address
+      ledger.balances[sender] = ledger.balances[sender] - 1
+      ledger.balances[recipient] = ledger.balances[recipient] + 1
+      ledger.owners[tokenId] = recipient
+      return true
+    emits Transfer(sender, recipient, tokenId)
+
+  action burn(cfg: mut NftConfig, ledger: mut NftLedger, tokenId: u256) -> Bool
+    by caller
+    requires ledger.owners[tokenId] == caller
+    does
+      let token_owner = ledger.owners[tokenId]
+      ledger.token_approvals[tokenId] = cfg.zero_address
+      ledger.balances[token_owner] = ledger.balances[token_owner] - 1
+      ledger.owners[tokenId] = cfg.zero_address
+      cfg.total_supply = cfg.total_supply - 1
+      return true
+    emits Transfer(caller, cfg.zero_address, tokenId)

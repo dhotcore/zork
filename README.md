@@ -46,7 +46,10 @@ zorkc init my-contract     # Scaffold a new project with std/ + CI
 
 Zork reads like a real contract — no inheritance mazes, no `#[derive(Accounts)]` boilerplate, and no silent missing auth checks — while enforcing **Move-like linear resource safety**, **compile-time Checks-Effects-Interactions (CEI)**, **checked arithmetic with decimal units**, **mandatory authorization**, and **Z3 SMT invariant proofs**.
 
-## Highlights (v0.4.9)
+## Highlights (v0.4.10)
+
+- **15-Module Embedded Standard Library (`std/` & [`std/README.md`](std/README.md))**: Bundled directly inside `zork-syntax` (used by both `zorkc` and `zork-lsp`) so `import std::*` works anywhere after `cargo install zorkc` with local override support. Includes `access`, `autopay`, `dao`, `erc20`, `erc721`, `escrow`, `math`, `multisig`, `ownable`, `pausable`, `reentrancy`, `solana`, `timelock`, `token`, and `vesting` — all verified via Z3 and built cleanly for EVM & Solana.
+- **Typed `MirValue::BitNot`, EVM Bitwise Masking & Solana `i128` Shifts**: `MirValue::BitNot { inner, ty }` propagates contextual types (`s.last_val = ~0`, `return ~0`, `let r = ~a`), EVM Yul/ASM mask `<256`-bit unsigned `~` and `<<` results, and Solana `.ll` lowers shifts via pure-`i64` `@zork_shl_i128`/`@zork_lshr_i128` helpers — live-verified on Anvil (**86/86**) and Agave `4.4.2` (**88/88**).
 
 - **Single-IR `MirModule` Pipeline & Typed `MirMetadata`**: `ZirModule` / `mir_bridge.rs` are retired. All stages now flow cleanly through one typed Control-Flow `MirModule` (`AST → zork-checker → MirModule → { zork-verify, zork-backend-evm, zork-backend-solana }`) with typed `MirExpr` metadata clauses (`invariants`, `action_ensures`, `consts`, `roles`, `field.default`).
 - **Bitwise Ops, `match`, `Enum::Variant` & Array Literals**: First-class bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`), `match` statements (with `E0215` unknown-variant checks), unit `Enum::Variant` syntax without `()`, and array literals (`[...]`).
@@ -127,16 +130,23 @@ Every suite below passes **Z3 formal verification**, **all 4 EVM variants** on l
 
 ## Standard Library (`std/`)
 
-- `std/erc20.zork` — MetaMask-ready EIP-20 (`singleton entity`, `indexed` events, holder `burn`)
-- `std/solana.zork` — typed wrappers for Solana CPI intrinsics (`system_create_account`, `spl_*`, `require_owner`)
-- `std/token.zork` — `TokenBalance`, `Supply`, `mint`, `transfer`
-- `std/access.zork` — two-step ownership (`propose_owner` / `accept_owner`), `Guardian` `pause`
+All **15 modules** are embedded directly inside `zorkc` and `zork-lsp` (no local `std/` folder required). See [`std/README.md`](std/README.md) for the full usage guide and import resolution rules.
+
+- `std/access.zork` — two-step ownership, guardian & pause/unpause (`indexed` events)
+- `std/autopay.zork` — `Subscription` with `automated every ... when ...`, `cancel` & events
 - `std/dao.zork` — `Config`, `Proposal`, `vote`, CEI-safe `execute_proposal`
-- `std/autopay.zork` — `Subscription` with `automated every ... when ...`
-- `std/math.zork` — checked arithmetic (`checked_add`, `checked_sub`, `checked_mul`, `checked_div`) and bps helpers
-- `std/escrow.zork` — two-party atomic escrow
-- `std/vesting.zork` — cliff + `automated` periodic release
+- `std/erc20.zork` — MetaMask-ready EIP-20 (`singleton entity`, `indexed` events, holder `burn`)
+- `std/erc721.zork` — standard NFT collection (`singleton entity`, `indexed` events, `mint`/`approve`/`transferFrom`/`burn`)
+- `std/escrow.zork` — two-party atomic escrow with `release` & `refund`
+- `std/math.zork` — checked arithmetic (`checked_add`/`sub`/`mul`/`div`/`mod`) and `apply_bps`/`min`/`max`/`clamp`/`percent_of` helpers
 - `std/multisig.zork` — M-of-N `approve` and CEI-safe `execute`
+- `std/ownable.zork` — minimal two-step ownership (`propose_owner`/`accept_owner`/`renounce_owner`)
+- `std/pausable.zork` — emergency circuit breaker (`pause`/`unpause`/`set_pauser`)
+- `std/reentrancy.zork` — explicit mutex guard (`lock`/`unlock`/`isLocked`)
+- `std/solana.zork` — typed wrappers for Solana CPI intrinsics (`system_create_account`, `spl_*`, `require_owner`)
+- `std/timelock.zork` — delayed execution queue (`queue`/`execute`/`cancel` with `eta`)
+- `std/token.zork` — `TokenBalance`, `singleton entity Supply`, `mint`, `transfer`
+- `std/vesting.zork` — cliff + `automated` periodic release (`released_within_total` invariant)
 
 ---
 

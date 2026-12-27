@@ -664,3 +664,29 @@ contract ArrayAndMatch
     let prog = parse_source(src).expect("array literals and match statement must parse");
     assert_eq!(prog.contracts.len(), 1);
 }
+
+#[test]
+fn embedded_stdlib_parses_and_matches_repo_root() {
+    assert_eq!(zork_syntax::stdlib::FILES.len(), 15);
+    assert!(zork_syntax::stdlib::get("std::math").is_some());
+    assert!(zork_syntax::stdlib::get("std::erc721").is_some());
+    assert!(zork_syntax::stdlib::get("std.ownable").is_some());
+    assert!(zork_syntax::stdlib::get("std::nonexistent").is_none());
+
+    for (name, src) in zork_syntax::stdlib::FILES {
+        let prog = zork_syntax::parse_source(src)
+            .unwrap_or_else(|d| panic!("embedded std/{name} failed to parse: {d:?}"));
+        assert_eq!(prog.contracts.len(), 1, "std/{name} should define 1 contract");
+
+        let root_copy = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../std")
+            .join(name);
+        if root_copy.is_file() {
+            let disk_src = std::fs::read_to_string(&root_copy).unwrap();
+            assert_eq!(
+                &disk_src, src,
+                "crates/zork-syntax/std/{name} is out of sync with std/{name}"
+            );
+        }
+    }
+}

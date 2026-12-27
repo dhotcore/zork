@@ -1,0 +1,32 @@
+contract StdReentrancy
+  version 1
+
+  singleton entity GuardState
+    admin: Address
+    locked: Bool = false
+
+  event GuardLocked(account: indexed Address)
+  event GuardUnlocked(account: indexed Address)
+
+  init(g: mut GuardState, admin_addr: Address)
+    requires admin_addr != 0
+    does
+      g.admin = admin_addr
+      g.locked = false
+
+  view isLocked(g: GuardState) -> Bool
+    return g.locked
+
+  action lock(g: mut GuardState)
+    by g.admin
+    requires not g.locked
+    does
+      g.locked = true
+    emits GuardLocked(caller)
+
+  action unlock(g: mut GuardState)
+    by g.admin
+    requires g.locked
+    does
+      g.locked = false
+    emits GuardUnlocked(caller)

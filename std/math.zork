@@ -1,5 +1,5 @@
 contract StdMath
-  version 2
+  version 3
 
   entity MathState
     result: u128 = 0
@@ -11,6 +11,26 @@ contract StdMath
 
   helper apply_bps(amount: u128, bps: u128) -> u128
     return (amount * bps) / 10000
+
+  helper min(a: u128, b: u128) -> u128
+    if a <= b
+      return a
+    return b
+
+  helper max(a: u128, b: u128) -> u128
+    if a >= b
+      return a
+    return b
+
+  helper clamp(x: u128, lo: u128, hi: u128) -> u128
+    if x < lo
+      return lo
+    if x > hi
+      return hi
+    return x
+
+  helper percent_of(amount: u128, pct: u128) -> u128
+    return (amount * pct) / 100
 
   action checked_add(state: mut MathState, a: u128, b: u128) -> u128
     by anyone
@@ -45,3 +65,12 @@ contract StdMath
       state.result = r
       return r
     emits MathComputed("div", r)
+
+  action checked_mod(state: mut MathState, a: u128, b: u128) -> u128
+    by anyone
+    requires b > 0
+    does
+      let r = a % b
+      state.result = r
+      return r
+    emits MathComputed("mod", r)

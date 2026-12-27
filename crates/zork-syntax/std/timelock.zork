@@ -1,0 +1,52 @@
+contract StdTimelock
+  version 1
+
+  entity TimelockConfig
+    admin: Address
+    min_delay: u64 = 172800
+
+  entity QueuedTx
+    id: u64
+    eta: u64 = 0
+    queued: Bool = false
+    executed: Bool = false
+    cancelled: Bool = false
+
+  event TxQueued(id: u64, eta: u64)
+  event TxExecuted(id: u64)
+  event TxCancelled(id: u64)
+
+  invariant delay_non_negative
+    timelockconfig.min_delay >= 0
+
+  action queue(cfg: TimelockConfig, tx: mut QueuedTx, eta: u64)
+    by cfg.admin
+    requires not tx.queued
+    requires not tx.executed
+    requires eta >= timestamp + cfg.min_delay
+    does
+      tx.eta = eta
+      tx.queued = true
+      tx.cancelled = false
+    emits TxQueued(tx.id, eta)
+
+  action execute(cfg: TimelockConfig, tx: mut QueuedTx)
+    by cfg.admin
+    requires tx.queued
+    requires not tx.executed
+    requires not tx.cancelled
+    requires timestamp >= tx.eta
+    does
+      tx.executed = true
+      tx.queued = false
+    emits TxExecuted(tx.id)
+
+  action cancel(cfg: TimelockConfig, tx: mut QueuedTx)
+    by cfg.admin
+    requires tx.queued
+    requires not tx.executed
+    requires not tx.cancelled
+    does
+      tx.cancelled = true
+      tx.queued = false
+    emits TxCancelled(tx.id)

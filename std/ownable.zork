@@ -1,0 +1,44 @@
+contract StdOwnable
+  version 1
+
+  singleton entity OwnableState
+    owner: Address
+    pending_owner: Address
+
+  event OwnershipProposed(previous_owner: indexed Address, next_owner: indexed Address)
+  event OwnershipAccepted(previous_owner: indexed Address, new_owner: indexed Address)
+  event OwnershipRenounced(previous_owner: indexed Address)
+
+  init(s: mut OwnableState, initial_owner: Address)
+    requires initial_owner != 0
+    does
+      s.owner = initial_owner
+
+  view owner(s: OwnableState) -> Address
+    return s.owner
+
+  view pendingOwner(s: OwnableState) -> Address
+    return s.pending_owner
+
+  action propose_owner(s: mut OwnableState, next_owner: Address)
+    by s.owner
+    requires next_owner != 0
+    does
+      s.pending_owner = next_owner
+    emits OwnershipProposed(caller, next_owner)
+
+  action accept_owner(s: mut OwnableState)
+    by s.pending_owner
+    does
+      let prev = s.owner
+      s.owner = caller
+      s.pending_owner = 0
+    emits OwnershipAccepted(prev, caller)
+
+  action renounce_owner(s: mut OwnableState)
+    by s.owner
+    does
+      let prev = s.owner
+      s.owner = 0
+      s.pending_owner = 0
+    emits OwnershipRenounced(prev)

@@ -1,0 +1,44 @@
+contract StdPausable
+  version 1
+
+  singleton entity PauseState
+    pauser: Address
+    paused: Bool = false
+
+  event Paused(account: indexed Address)
+  event Unpaused(account: indexed Address)
+  event PauserUpdated(previous_pauser: indexed Address, next_pauser: indexed Address)
+
+  init(s: mut PauseState, pauser_addr: Address)
+    requires pauser_addr != 0
+    does
+      s.pauser = pauser_addr
+      s.paused = false
+
+  view isPaused(s: PauseState) -> Bool
+    return s.paused
+
+  view pauser(s: PauseState) -> Address
+    return s.pauser
+
+  action pause(s: mut PauseState)
+    by s.pauser
+    requires not s.paused
+    does
+      s.paused = true
+    emits Paused(caller)
+
+  action unpause(s: mut PauseState)
+    by s.pauser
+    requires s.paused
+    does
+      s.paused = false
+    emits Unpaused(caller)
+
+  action set_pauser(s: mut PauseState, next_pauser: Address)
+    by s.pauser
+    requires next_pauser != 0
+    does
+      let prev = s.pauser
+      s.pauser = next_pauser
+    emits PauserUpdated(prev, next_pauser)

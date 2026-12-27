@@ -1,5 +1,5 @@
 contract StdAccess
-  version 1
+  version 2
 
   entity AccessControl
     owner: Address
@@ -7,21 +7,42 @@ contract StdAccess
     guardian: Address
     paused: Bool = false
 
-  event OwnershipProposed(next_owner: Address)
-  event OwnershipAccepted(new_owner: Address)
-  event Paused(by: Address)
+  event OwnershipProposed(previous_owner: indexed Address, next_owner: indexed Address)
+  event OwnershipAccepted(previous_owner: indexed Address, new_owner: indexed Address)
+  event GuardianUpdated(previous_guardian: indexed Address, next_guardian: indexed Address)
+  event Paused(account: indexed Address)
+  event Unpaused(account: indexed Address)
+
+  init(ac: mut AccessControl, owner_addr: Address, guardian_addr: Address)
+    requires owner_addr != 0
+    requires guardian_addr != 0
+    does
+      ac.owner = owner_addr
+      ac.guardian = guardian_addr
+      ac.paused = false
 
   action propose_owner(ac: mut AccessControl, next_owner: Address)
     by ac.owner
+    requires next_owner != 0
     does
       ac.pending_owner = next_owner
-    emits OwnershipProposed(next_owner)
+    emits OwnershipProposed(caller, next_owner)
 
   action accept_owner(ac: mut AccessControl)
     by ac.pending_owner
     does
+      let prev = ac.owner
       ac.owner = caller
-    emits OwnershipAccepted(caller)
+      ac.pending_owner = 0
+    emits OwnershipAccepted(prev, caller)
+
+  action set_guardian(ac: mut AccessControl, next_guardian: Address)
+    by ac.owner
+    requires next_guardian != 0
+    does
+      let prev = ac.guardian
+      ac.guardian = next_guardian
+    emits GuardianUpdated(prev, next_guardian)
 
   action pause(ac: mut AccessControl)
     by ac.guardian
@@ -29,3 +50,10 @@ contract StdAccess
     does
       ac.paused = true
     emits Paused(caller)
+
+  action unpause(ac: mut AccessControl)
+    by ac.owner
+    requires ac.paused
+    does
+      ac.paused = false
+    emits Unpaused(caller)

@@ -2,13 +2,13 @@
   <img src="assets/zork-logo.svg" alt="Zork Logo" width="84" height="84" />
 </p>
 
-# Zork Cheat Sheet & Comparison Guide (v0.4.9)
+# Zork Cheat Sheet & Comparison Guide (v0.4.10)
 
 **Coming from Solidity (`0.8.x` / Cancun / Osaka) or Rust / Anchor (`0.30+` / Agave `4.4.2`)?**
 
 This guide maps **every single keyword, type, declaration, statement, safety rule, error code, and backend behavior** in Zork directly against **Solidity** and **Rust / Anchor** so you can read, write, verify, and ship cross-chain smart contracts from day one.
 
-> Everything in this guide is verified against the `v0.4.9` Zork compiler source (`zork-syntax`, `zork-checker`, `zork-backend-evm`, `zork-backend-solana`) and live-tested examples.
+> Everything in this guide is verified against the `v0.4.10` Zork compiler source (`zork-syntax`, `zork-checker`, `zork-backend-evm`, `zork-backend-solana`) and live-tested examples.
 
 ---
 
@@ -32,7 +32,7 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 
 ## 1. At-a-Glance Comparison
 
-| Concept | Solidity (`0.8.x`) | Rust / Anchor (`0.30+`) | **Zork (`v0.4.9`)** |
+| Concept | Solidity (`0.8.x`) | Rust / Anchor (`0.30+`) | **Zork (`v0.4.10`)** |
 |---|---|---|---|
 | **Syntax style** | C-like, `{}` braces, `;`, inheritance | Rust macros (`#[program]`, `#[derive(Accounts)]`) | **Flat, 2-space indented, clause-based** |
 | **Contract container** | `contract Foo is Bar { ... }` | `#[program] pub mod foo { ... }` | `contract Foo implements Bar` |
@@ -96,7 +96,7 @@ This guide maps **every single keyword, type, declaration, statement, safety rul
 - **No `solc` required**: `zork-backend-evm` runs pre-emit `validate_evm_mir` and emits deployable `.bin` directly in pure Rust, plus auditable strict `.yul`, custom `error` ABI entries, and `.abi.json`.
 - **`payable` & `msg_value`**: Actions are non-payable by default; opt in with `payable action` and read `msg_value` (rejected atomically on Solana under `--target all`).
 
-### Solana Runtime Model (`v0.4.9`)
+### Solana Runtime Model (`v0.4.10`)
 
 - **Dual SBPF v3 backends**:
   - Standalone LLVM IR (`zorkc build --target solana --emit-sbf`) -> `.ll` -> SBPF v3 `.so` (**0 undefined symbols**, direct `murmur3_32` syscalls).
@@ -405,7 +405,7 @@ contract SafeVault
 
 Putting `pool.total_deposited = next_total` *after* `transfer` is a compile-time **`E0202`** error — the exact bug behind classic Solidity reentrancy exploits.
 
-### Pattern C: Solana PDA Validation + Custom CPI + SPL Token CPI (`v0.4.9`)
+### Pattern C: Solana PDA Validation + Custom CPI + SPL Token CPI (`v0.4.10`)
 
 Verified patterns from [`examples/solana_cpi/`](examples/solana_cpi/README.md):
 
@@ -489,7 +489,7 @@ Built-in System Program & SPL Token CPI helpers (`SplBridge`):
 | `W0301` | LSP (warning) | `validate_evm_mir` backend warning | Fix EVM backend incompatibility (e.g. external call without callee) |
 | `W0302` | LSP (warning) | `validate_solana_mir` backend warning | Fix Solana backend incompatibility (e.g. `payable` action) |
 
-### Solana Runtime Custom Error Codes (`v0.4.9`)
+### Solana Runtime Custom Error Codes (`v0.4.10`)
 
 | Code | Meaning |
 |---|---|

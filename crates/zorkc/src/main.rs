@@ -34,20 +34,28 @@ fn load_imports_recursive(
     imported_contracts: &mut Vec<zork_syntax::ast::Contract>,
 ) {
     for imp in imports {
-        let Some(candidate) = resolve_import_path(imp, base_file) else {
+        let (candidate, imp_src) = if let Some(found) = resolve_import_path(imp, base_file) {
+            let canonical = found.canonicalize().unwrap_or_else(|_| found.clone());
+            if !visited.insert(canonical) {
+                continue;
+            }
+            let src = match fs::read_to_string(&found) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: failed to read import '{}' ({}): {e}", imp, found.display());
+                    process::exit(1);
+                }
+            };
+            (found, src)
+        } else if let Some(embedded) = zork_syntax::stdlib::get(imp) {
+            let virtual_path = PathBuf::from(format!("<embedded>/{}.zork", imp.replace("::", "/")));
+            if !visited.insert(virtual_path.clone()) {
+                continue;
+            }
+            (virtual_path, embedded.to_string())
+        } else {
             eprintln!("error: import '{}' not found (referenced from {})", imp, base_file.display());
             process::exit(1);
-        };
-        let canonical = candidate.canonicalize().unwrap_or_else(|_| candidate.clone());
-        if !visited.insert(canonical) {
-            continue;
-        }
-        let imp_src = match fs::read_to_string(&candidate) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("error: failed to read import '{}' ({}): {e}", imp, candidate.display());
-                process::exit(1);
-            }
         };
         let mut imp_prog = match zork_syntax::parse_source(&imp_src) {
             Ok(p) => p,
@@ -115,182 +123,6 @@ fn project_contract_name(raw: &str) -> String {
         out
     }
 }
-
-const EMBEDDED_STD_MATH: &str = r#"contract StdMath
-  version 2
-
-  entity MathState
-    result: u128 = 0
-
-  event MathComputed(op: String, result: u128)
-
-  invariant result_non_negative
-    mathstate.result >= 0
-
-  helper apply_bps(amount: u128, bps: u128) -> u128
-    return (amount * bps) / 10000
-
-  action checked_add(state: mut MathState, a: u128, b: u128) -> u128
-    by anyone
-    does
-      let r = a + b
-      state.result = r
-      return r
-    emits MathComputed("add", r)
-
-  action checked_sub(state: mut MathState, a: u128, b: u128) -> u128
-    by anyone
-    requires a >= b
-    does
-      let r = a - b
-      state.result = r
-      return r
-    emits MathComputed("sub", r)
-"#;
-
-const EMBEDDED_STD_TOKEN: &str = r#"contract StdToken
-  version 1
-
-  resource TokenBalance
-    owner: Address
-    amount: Amount<u128, decimals: 6>
-
-  entity Supply
-    authority: Address
-    total: Amount<u128, decimals: 6> = 0
-
-  event Minted(to: Address, amount: Amount<u128, decimals: 6>)
-  event Transferred(from: Address, to: Address, amount: Amount<u128, decimals: 6>)
-
-  action mint(supply: mut Supply, recipient: mut TokenBalance, amount: Amount<u128, decimals: 6>)
-    by supply.authority
-    requires amount > 0
-    does
-      let next_total = supply.total + amount
-      supply.total = next_total
-      mint amount to recipient
-    emits Minted(recipient.owner, amount)
-
-  action transfer(sender: mut TokenBalance, recipient: mut TokenBalance, amount: Amount<u128, decimals: 6>)
-    by sender.owner
-    requires amount > 0
-    requires sender.amount >= amount
-    does
-      transfer amount from sender to recipient
-    emits Transferred(sender.owner, recipient.owner, amount)
-"#;
-
-const EMBEDDED_STD_ERC20: &str = r#"contract StdErc20
-  version 1
-
-  singleton entity TokenConfig
-    owner: Address
-    total_supply: u256 = 0
-
-  singleton entity TokenLedger
-    balances: Dict<Address, u256>
-    allowances: Dict<Address, Dict<Address, u256>>
-
-  event Transfer(from: indexed Address, to: indexed Address, value: u256)
-  event Approval(owner: indexed Address, spender: indexed Address, value: u256)
-
-  invariant supply_non_negative
-    cfg.total_supply >= 0
-
-  init(cfg: mut TokenConfig, owner_addr: Address)
-    requires owner_addr != 0
-    does
-      cfg.owner = owner_addr
-      cfg.total_supply = 0
-
-  view name() -> String
-    return "Zork Token"
-
-  view symbol() -> String
-    return "ZORK"
-
-  view decimals() -> u8
-    return 18
-
-  view totalSupply(cfg: TokenConfig) -> u256
-    return cfg.total_supply
-
-  view balanceOf(ledger: TokenLedger, account: Address) -> u256
-    return ledger.balances[account]
-
-  view allowance(ledger: TokenLedger, owner_addr: Address, spender: Address) -> u256
-    return ledger.allowances[owner_addr][spender]
-
-  action transfer(ledger: mut TokenLedger, recipient: Address, amount: u256) -> Bool
-    by caller
-    requires recipient != 0
-    requires ledger.balances[caller] >= amount
-    does
-      ledger.balances[caller] = ledger.balances[caller] - amount
-      ledger.balances[recipient] = ledger.balances[recipient] + amount
-      return true
-    emits Transfer(caller, recipient, amount)
-
-  action approve(ledger: mut TokenLedger, spender: Address, amount: u256) -> Bool
-    by caller
-    requires spender != 0
-    does
-      ledger.allowances[caller][spender] = amount
-      return true
-    emits Approval(caller, spender, amount)
-
-  action transferFrom(ledger: mut TokenLedger, sender: Address, recipient: Address, amount: u256) -> Bool
-    by caller
-    requires sender != 0
-    requires recipient != 0
-    requires ledger.allowances[sender][caller] >= amount
-    requires ledger.balances[sender] >= amount
-    does
-      ledger.allowances[sender][caller] = ledger.allowances[sender][caller] - amount
-      ledger.balances[sender] = ledger.balances[sender] - amount
-      ledger.balances[recipient] = ledger.balances[recipient] + amount
-      return true
-    emits Transfer(sender, recipient, amount)
-"#;
-
-const EMBEDDED_STD_SOLANA: &str = r#"contract StdSolana
-  version 1
-
-  action system_create_account(lamports: u64, space: u64, owner_idx: u64)
-    by owner
-    requires space > 0
-    does
-      call system_create_account(lamports, space, owner_idx)
-
-  action spl_initialize_mint(decimals: u64)
-    by owner
-    requires decimals <= 18
-    does
-      call spl_initialize_mint(decimals)
-
-  action spl_mint_to(amount: u64)
-    by owner
-    requires amount > 0
-    does
-      call spl_mint_to(amount)
-
-  action spl_transfer(amount: u64)
-    by owner
-    requires amount > 0
-    does
-      call spl_transfer(amount)
-
-  action spl_burn(amount: u64)
-    by owner
-    requires amount > 0
-    does
-      call spl_burn(amount)
-
-  action require_owner(acct_idx: u64, prog_idx: u64)
-    by owner
-    does
-      call require_owner(acct_idx, prog_idx)
-"#;
 
 fn init_project(target_dir: &Path, name: &str) -> Result<(), String> {
     if name.trim().is_empty() {
@@ -392,25 +224,25 @@ zorkc build contract.zork --target all -o out
 
 ## Included Stdlib Modules (`std/`)
 
-- `std/math.zork` — checked arithmetic & BPS helper
-- `std/token.zork` — linear resource token primitives
-- `std/erc20.zork` — MetaMask-ready EIP-20 (`singleton entity`, `indexed` events)
-- `std/solana.zork` — typed wrappers for Solana CPI intrinsics
+All 15 standard library modules are also embedded directly inside `zorkc` and `zork-lsp`, so `import std::<module>` works even without a local `std/` folder:
+
+- `access`, `autopay`, `dao`, `erc20`, `erc721`, `escrow`, `math`, `multisig`, `ownable`, `pausable`, `reentrancy`, `solana`, `timelock`, `token`, `vesting`
 "#
     );
 
     let files: &[(&Path, &str)] = &[
         (&target_dir.join("contract.zork"), &contract_src),
-        (&std_dir.join("math.zork"), EMBEDDED_STD_MATH),
-        (&std_dir.join("token.zork"), EMBEDDED_STD_TOKEN),
-        (&std_dir.join("erc20.zork"), EMBEDDED_STD_ERC20),
-        (&std_dir.join("solana.zork"), EMBEDDED_STD_SOLANA),
         (&wf_dir.join("ci.yml"), ci_yml),
         (&target_dir.join(".gitignore"), gitignore),
         (&target_dir.join("README.md"), &readme),
     ];
     for (path, content) in files {
         fs::write(path, content)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    }
+    for (filename, content) in zork_syntax::stdlib::FILES {
+        let path = std_dir.join(filename);
+        fs::write(&path, content)
             .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
     }
     Ok(())
@@ -628,7 +460,7 @@ fn main() {
         }
         println!("Initialized Zork project '{}' in {}/", project_contract_name(name), name);
         println!("  contract.zork");
-        println!("  std/{{math,token,erc20,solana}}.zork");
+        println!("  std/*.zork ({} modules)", zork_syntax::stdlib::FILES.len());
         println!("  .github/workflows/ci.yml");
         println!("  .gitignore");
         println!("  README.md");
@@ -965,6 +797,53 @@ mod tests {
         let mirs = zork_checker::check_program(&prog).expect("check scaffolded contract");
         let hex = zork_backend_evm::asm::assemble_mir_to_evm_hex(&mirs[0]);
         assert!(!hex.is_empty(), "scaffolded contract should compile to EVM bytecode");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn local_and_embedded_imports_resolve_and_override() {
+        let tmp = env::temp_dir().join(format!("zorkc_import_test_{}", process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let sub_dir = tmp.join("sub");
+        let std_dir = tmp.join("std");
+        fs::create_dir_all(&sub_dir).unwrap();
+
+        // 1. Sibling local import + nested import + embedded std import (no local std/)
+        fs::write(
+            sub_dir.join("leaf.zork"),
+            "contract Leaf\n  version 1\n  helper double_val(x: u128) -> u128\n    return x * 2\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("mid.zork"),
+            "import sub::leaf\ncontract Mid\n  version 1\n  helper quad_val(x: u128) -> u128\n    return double_val(double_val(x))\n",
+        )
+        .unwrap();
+        let main_path = tmp.join("main.zork");
+        let main_src = "import mid\nimport std::math\ncontract Main\n  version 1\n  singleton entity S\n    v: u128 = 0\n  action run(s: mut S, a: u128) -> u128\n    by anyone\n    does\n      let r = clamp(quad_val(a), 0, 100)\n      s.v = r\n      return r\n";
+        fs::write(&main_path, main_src).unwrap();
+
+        let mut prog = zork_syntax::parse_source(main_src).unwrap();
+        let mut visited = HashSet::new();
+        visited.insert(main_path.canonicalize().unwrap());
+        let mut imported = Vec::new();
+        load_imports_recursive(&prog.imports, &main_path, &mut visited, &mut imported);
+        for c in &mut prog.contracts {
+            zork_checker::merge_imported_contracts(c, &imported);
+        }
+        let mirs = zork_checker::check_program(&prog).expect("local + nested + embedded std import");
+        assert_eq!(mirs.len(), 1);
+
+        // 2. Local std/math.zork override takes precedence over embedded std::math
+        fs::create_dir_all(&std_dir).unwrap();
+        fs::write(
+            std_dir.join("math.zork"),
+            "contract CustomMath\n  version 9\n  helper custom_override(x: u128) -> u128\n    return x + 1\n",
+        )
+        .unwrap();
+        let resolved = resolve_import_path("std::math", &main_path).expect("local override found");
+        assert_eq!(resolved, std_dir.join("math.zork"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

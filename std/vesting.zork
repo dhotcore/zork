@@ -1,5 +1,5 @@
 contract StdVesting
-  version 2
+  version 3
 
   resource TokenBalance
     owner: Address
@@ -13,15 +13,20 @@ contract StdVesting
     interval: u64 = 2592000
     last_claimed: u64 = 0
 
-  event Released(beneficiary: Address, amount: Amount<u128, decimals: 6>)
+  event Released(beneficiary: indexed Address, amount: Amount<u128, decimals: 6>)
 
   invariant vesting_non_negative
     vestingschedule.total_amount >= 0
 
+  invariant released_within_total
+    vestingschedule.released <= vestingschedule.total_amount
+
   action release(schedule: mut VestingSchedule, source: mut TokenBalance, dest: mut TokenBalance, amount: Amount<u128, decimals: 6>)
     by anyone
     automated every schedule.interval when schedule.total_amount > schedule.released
+    requires timestamp >= schedule.cliff_ts
     requires amount > 0
+    requires schedule.released + amount <= schedule.total_amount
     requires source.amount >= amount
     does
       schedule.released = schedule.released + amount

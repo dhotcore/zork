@@ -3,7 +3,7 @@ name: zork-contracts
 description: Write, check, Z3-verify, compile, deploy, and audit smart contracts in the Zork language for both EVM (Yul/solc bytecode) and Solana (SBF/LLVM IR). Use whenever the user asks to create, edit, test, or review a .zork contract.
 ---
 
-# Zork Smart Contract Language — Complete Agent Reference (v0.4.9)
+# Zork Smart Contract Language — Complete Agent Reference (v0.4.10)
 
 Zork is a flat, 2-space-indented, declarative, safety-first smart contract language that replaces Solidity (EVM) and Anchor/Rust (Solana). Every contract compiles through a single typed Control-Flow MIR (`MirModule` with typed `MirExpr` `MirMetadata`; `ZirModule` retired in `v0.4.9`) to:
 
@@ -202,9 +202,9 @@ return                        # or `return expr`
 
 ---
 
-## 6. Compiler Semantics & Architecture Notes (`v0.4.9`)
+## 6. Compiler Semantics & Architecture Notes (`v0.4.10`)
 
-What the `v0.4.9` compiler actually lowers, checks, and proves:
+What the `v0.4.10` compiler actually lowers, checks, and proves:
 
 1. **Single-IR pipeline & full expression/control-flow lowering**:
    - `ZirModule` and `mir_bridge.rs` are retired; `lower_contract_to_mir` produces a single typed `MirModule` with typed `MirExpr` `MirMetadata` (`invariants`, `action_ensures`, `consts`, `roles`, `field.default`).
@@ -235,7 +235,7 @@ What the `v0.4.9` compiler actually lowers, checks, and proves:
 
 ---
 
-## 7. Standard Library (`std/`) Reference
+## 7. Standard Library (`std/`, 15 Embedded Modules — see `std/README.md`)
 
 | Import | Contract | Key Types | Actions / Helpers |
 |---|---|---|---|

@@ -85,14 +85,22 @@ fn load_imports_best_effort(
     imported_contracts: &mut Vec<zork_syntax::ast::Contract>,
 ) {
     for imp in imports {
-        let Some(candidate) = resolve_import_path(imp, base_file) else {
-            continue;
-        };
-        let canonical = candidate.canonicalize().unwrap_or_else(|_| candidate.clone());
-        if !visited.insert(canonical) {
-            continue;
-        }
-        let Ok(imp_src) = std::fs::read_to_string(&candidate) else {
+        let (candidate, imp_src) = if let Some(found) = resolve_import_path(imp, base_file) {
+            let canonical = found.canonicalize().unwrap_or_else(|_| found.clone());
+            if !visited.insert(canonical) {
+                continue;
+            }
+            let Ok(src) = std::fs::read_to_string(&found) else {
+                continue;
+            };
+            (found, src)
+        } else if let Some(embedded) = zork_syntax::stdlib::get(imp) {
+            let virtual_path = PathBuf::from(format!("<embedded>/{}.zork", imp.replace("::", "/")));
+            if !visited.insert(virtual_path.clone()) {
+                continue;
+            }
+            (virtual_path, embedded.to_string())
+        } else {
             continue;
         };
         let Ok(mut imp_prog) = zork_syntax::parse_source(&imp_src) else {
